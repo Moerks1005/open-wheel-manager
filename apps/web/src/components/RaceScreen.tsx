@@ -74,10 +74,11 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
     () => [...raceState.cars].sort((a, b) => a.position - b.position),
     [raceState.cars]
   );
-  const playerCars = useMemo(
-    () => sortedCars.filter((c) => c.teamId === raceState.playerTeamId),
-    [sortedCars, raceState.playerTeamId]
-  );
+  const playerCars = useMemo(() => {
+    const teamCars = raceState.cars.filter((c) => c.teamId === raceState.playerTeamId);
+    // Keep player's 2 driver cards in a fixed order (Car #1 top, Car #2 bottom) so controls never jump
+    return teamCars.sort((a, b) => a.driverId.localeCompare(b.driverId));
+  }, [raceState.cars, raceState.playerTeamId]);
 
   // Determine which driver's pit rejoin ghost marker to show on the 2D track
   const activeGhostDriverId =

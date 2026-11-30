@@ -105,6 +105,8 @@ export class RaceSimulation {
   private state: RaceState;
   private rng: () => number;
   private eventCounter = 0;
+  private displayOrder: string[] = [];
+  private overtakeHoldTimers = new Map<string, number>();
 
   constructor(config: RaceConfig) {
     this.rng = createRng(config.seed ?? 202601);
@@ -163,6 +165,8 @@ export class RaceSimulation {
         lastCliffWarned: false,
       };
     });
+
+    this.displayOrder = cars.map((c) => c.driverId);
 
     this.state = {
       status: 'READY',
@@ -405,8 +409,8 @@ export class RaceSimulation {
       }
     }
 
-    // Recompute standings, gaps, and detect overtakes
-    this.updateStandings(prevPos, track.baseLapTimeSeconds);
+    // Recompute standings, gaps, and detect overtakes (with 1s overtake hysteresis)
+    this.updateStandings(prevPos, track.baseLapTimeSeconds, dt);
 
     // Check if all cars finished
     if (this.state.cars.every((c) => c.finished)) {
@@ -565,16 +569,65 @@ export class RaceSimulation {
     }
   }
 
-  private updateStandings(prevPos: Map<string, number>, baseLapTime: number): void {
-    // Finished cars stay ordered by finishTime, racing cars by totalDistance
-    const ordered = [...this.state.cars].sort((a, b) => {
-      if (a.finished && b.finished) {
-        return (a.finishTime ?? 0) - (b.finishTime ?? 0);
+  private updateStandings(prevPos: Map<string, number>, baseLapTime: number, dt: number): void {
+    const carById = new Map<string, CarState>();
+    for (const car of this.state.cars) {
+      carById.set(car.driverId, car);
+    }
+
+    // Stabilized ordering: a car only overtakes in the standings once it has stayed ahead
+    // for >= 1.0s (or pulled >= 0.45s clear, e.g. pit stop), preventing rapid flickering.
+    const order = [...this.displayOrder];
+    const OVERTAKE_HOLD_SECONDS = 1.0;
+    const CLEAR_GAP_SECONDS = 0.45;
+
+    for (let pass = 0; pass < 3; pass++) {
+      let swappedAny = false;
+      for (let i = 0; i < order.length - 1; i++) {
+        const a = carById.get(order[i])!;
+        const b = carById.get(order[i + 1])!;
+        const key = `${b.driverId}>${a.driverId}`;
+
+        let bIsAhead = false;
+        let immediateSwap = false;
+        let gapSec = 0;
+
+        if (a.finished && b.finished) {
+          bIsAhead = (b.finishTime ?? Infinity) < (a.finishTime ?? Infinity);
+          immediateSwap = bIsAhead;
+        } else if (b.finished && !a.finished) {
+          bIsAhead = true;
+          immediateSwap = true;
+        } else if (!a.finished && !b.finished) {
+          gapSec = (b.totalDistance - a.totalDistance) * baseLapTime;
+          bIsAhead = gapSec > 0.01;
+          if (gapSec >= CLEAR_GAP_SECONDS) {
+            immediateSwap = true;
+          }
+        }
+
+        if (bIsAhead) {
+          const prevHeld = this.overtakeHoldTimers.get(key) ?? 0;
+          // Only accumulate hold time on the first pass of this tick
+          const held = pass === 0 ? prevHeld + dt : prevHeld;
+          if (immediateSwap || held >= OVERTAKE_HOLD_SECONDS) {
+            order[i] = b.driverId;
+            order[i + 1] = a.driverId;
+            this.overtakeHoldTimers.delete(key);
+            this.overtakeHoldTimers.delete(`${a.driverId}>${b.driverId}`);
+            swappedAny = true;
+          } else {
+            this.overtakeHoldTimers.set(key, held);
+          }
+        } else {
+          this.overtakeHoldTimers.delete(key);
+        }
       }
-      if (a.finished) return -1;
-      if (b.finished) return 1;
-      return b.totalDistance - a.totalDistance;
-    });
+      if (!swappedAny) break;
+    }
+
+    this.displayOrder = order;
+    const ordered = order.map((id) => carById.get(id)!);
 
     const leader = ordered[0];
     for (let i = 0; i < ordered.length; i++) {
@@ -589,8 +642,8 @@ export class RaceSimulation {
       } else {
         const ahead = ordered[i - 1];
         if (car.finished && leader.finishTime !== null && car.finishTime !== null) {
-          car.gapToLeader = car.finishTime - leader.finishTime;
-          car.intervalToAhead = ahead.finishTime !== null ? car.finishTime - ahead.finishTime : 0;
+          car.gapToLeader = Math.max(0, car.finishTime - leader.finishTime);
+          car.intervalToAhead = ahead.finishTime !== null ? Math.max(0, car.finishTime - ahead.finishTime) : 0;
         } else {
           car.gapToLeader = Math.max(0, (leader.totalDistance - car.totalDistance) * baseLapTime);
           car.intervalToAhead = Math.max(0, (ahead.totalDistance - car.totalDistance) * baseLapTime);
