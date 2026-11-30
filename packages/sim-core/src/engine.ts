@@ -43,6 +43,17 @@ const ERS_MODIFIERS: Record<ErsMode, { lapDelta: number; batteryPerSec: number }
   OVERTAKE: { lapDelta: -0.75, batteryPerSec: -2.4 },
 };
 
+function computeTireWearPenalty(compound: TireCompound, tireLife: number): number {
+  const tireSpec = TIRE_SPECS[compound];
+  const usedFraction = (100 - tireLife) / 100;
+  let wearPenalty = usedFraction * 1.45;
+  if (tireLife < tireSpec.cliffThreshold) {
+    const cliffDepth = (tireSpec.cliffThreshold - tireLife) / tireSpec.cliffThreshold;
+    wearPenalty += cliffDepth * cliffDepth * 4.8;
+  }
+  return wearPenalty;
+}
+
 function computeEffectiveLapTime(car: CarState, baseLapTime: number, totalLaps: number): number {
   const driver = getDriverById(car.driverId);
   const team = getTeamById(car.teamId);
@@ -53,12 +64,7 @@ function computeEffectiveLapTime(car: CarState, baseLapTime: number, totalLaps: 
   const driverDelta = (85 - driver.pace) * 0.045;
 
   // Tire wear & cliff penalty
-  const usedFraction = (100 - car.tireLife) / 100;
-  let wearPenalty = usedFraction * 1.45;
-  if (car.tireLife < tireSpec.cliffThreshold) {
-    const cliffDepth = (tireSpec.cliffThreshold - car.tireLife) / tireSpec.cliffThreshold;
-    wearPenalty += cliffDepth * cliffDepth * 4.8;
-  }
+  const wearPenalty = computeTireWearPenalty(car.compound, car.tireLife);
 
   // Fuel load (cars get slightly faster as fuel burns)
   const lapsRemaining = Math.max(0, totalLaps - car.lap);
@@ -73,6 +79,27 @@ function computeEffectiveLapTime(car: CarState, baseLapTime: number, totalLaps: 
     baseLapTime + carDelta + driverDelta + tireSpec.paceDeltaSeconds + wearPenalty + fuelPenalty + paceMod + ersMod
   );
 }
+
+/**
+ * Computes how much time per lap a driver is currently losing due to tire wear & compound.
+ */
+export function getTirePerformanceInfo(car: CarState, state: RaceState) {
+  const track = getTrackById(state.trackId);
+  const tireSpec = TIRE_SPECS[car.compound];
+  const wearLossSeconds = computeTireWearPenalty(car.compound, car.tireLife);
+  const compoundDeltaVsSoft = tireSpec.paceDeltaSeconds - TIRE_SPECS.SOFT.paceDeltaSeconds;
+  const totalLossVsFreshSoft = wearLossSeconds + compoundDeltaVsSoft;
+  const estimatedLapTime = computeEffectiveLapTime(car, track.baseLapTimeSeconds, state.totalLaps);
+
+  return {
+    wearLossSeconds,
+    compoundDeltaVsSoft,
+    totalLossVsFreshSoft,
+    isInCliff: car.tireLife < tireSpec.cliffThreshold,
+    estimatedLapTime,
+  };
+}
+
 
 export class RaceSimulation {
   private state: RaceState;

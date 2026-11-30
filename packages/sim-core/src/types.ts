@@ -192,3 +192,17 @@ export interface SampledTrackPoint {
   speedFactor: number;
   isDrsZone: boolean;
 }
+
+export interface TirePerformanceInfo {
+  /** Seconds per lap lost compared to a brand-new tire of the same compound */
+  wearLossSeconds: number;
+  /** Seconds per lap slower/faster due to compound choice vs. fresh Soft */
+  compoundDeltaVsSoft: number;
+  /** Total seconds per lap slower than fresh Soft tires */
+  totalLossVsFreshSoft: number;
+  /** Whether the tire has crossed the performance cliff */
+  isInCliff: boolean;
+  /** Estimated current lap time in seconds given current tire wear, pace, ERS & fuel */
+  estimatedLapTime: number;
+}
+

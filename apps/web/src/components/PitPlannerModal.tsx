@@ -11,6 +11,7 @@ import { ComicPortrait } from './ComicPortrait';
 
 interface PitPlannerModalProps {
   car: CarState;
+  tireLossSeconds: number;
   selectedCompound: TireCompound;
   onSelectCompound: (compound: TireCompound) => void;
   prediction: PitRejoinPrediction;
@@ -23,6 +24,7 @@ const COMPOUNDS: TireCompound[] = ['SOFT', 'MEDIUM', 'HARD'];
 
 export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
   car,
+  tireLossSeconds,
   selectedCompound,
   onSelectCompound,
   prediction,
@@ -50,8 +52,11 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
               <div style={{ fontWeight: 900, fontSize: '1rem' }}>
                 Boxenstopp-Planer · {driver.code}
               </div>
-              <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)' }}>
-                Aktuell P{car.position} · Reifen {Math.round(car.tireLife)}% ({TIRE_SPECS[car.compound].label})
+              <div style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--text-muted)' }}>
+                P{car.position} · {TIRE_SPECS[car.compound].label} {Math.round(car.tireLife)}% ·{' '}
+                <strong style={{ color: tireLossSeconds >= 1.5 ? '#DC2626' : '#14161F' }}>
+                  +{tireLossSeconds.toFixed(1)}s/Rd. Verlust
+                </strong>
               </div>
             </div>
           </div>

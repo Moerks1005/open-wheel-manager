@@ -584,7 +584,65 @@ button {
   align-items: center;
 }
 
+/* Lap Time & Tire Pace Loss Strip */
+.lap-telemetry-strip {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  font-size: 0.7rem;
+  font-weight: 800;
+}
+
+.lap-metric {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.lap-metric-lbl {
+  font-size: 0.59rem;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  letter-spacing: 0.03em;
+}
+
+.loss-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 7px;
+  border: 2px solid var(--ink);
+  border-radius: 7px;
+  font-size: 0.7rem;
+  font-weight: 900;
+  white-space: nowrap;
+}
+
 /* Timing Tower */
+.timing-subtabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.timing-col-header {
+  display: grid;
+  grid-template-columns: 24px 6px 1fr 56px 54px 26px;
+  gap: 5px;
+  padding: 2px 8px;
+  font-size: 0.62rem;
+  font-weight: 900;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+}
+
 .timing-list {
   display: flex;
   flex-direction: column;
@@ -593,20 +651,64 @@ button {
 
 .timing-row {
   display: grid;
-  grid-template-columns: 28px 6px 1fr 56px 46px 32px;
+  grid-template-columns: 24px 6px 1fr 56px 54px 26px;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   padding: 5px 8px;
   background: var(--paper-card);
   border: 2px solid var(--ink);
   border-radius: 8px;
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 700;
 }
 
 .timing-row.is-player {
   background: color-mix(in srgb, var(--team-primary) 16%, white);
   box-shadow: 2px 2px 0 var(--ink);
+}
+
+.tire-analysis-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  background: var(--paper-card);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.tire-analysis-row.is-player {
+  background: color-mix(in srgb, var(--team-primary) 16%, white);
+  box-shadow: 2px 2px 0 var(--ink);
+}
+
+.tire-analysis-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.tire-analysis-bottom {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.loss-bar-track {
+  height: 9px;
+  background: var(--paper-muted);
+  border: 1.8px solid var(--ink);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.loss-bar-fill {
+  height: 100%;
+  transition: width 0.15s linear;
 }
 
 .timing-rejoin-marker {

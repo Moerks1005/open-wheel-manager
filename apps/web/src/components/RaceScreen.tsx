@@ -3,6 +3,7 @@ import {
   formatLapTime,
   getDriverById,
   getTeamById,
+  getTirePerformanceInfo,
   predictPitRejoin,
   TIRE_SPECS,
   type ErsMode,
@@ -29,6 +30,13 @@ interface RaceScreenProps {
 }
 
 type RaceTab = 'STRATEGY' | 'TIMING' | 'RADIO';
+type TimingViewMode = 'LAPS' | 'TIRES';
+
+function getLossColors(lossSec: number, isInCliff: boolean): { bg: string; fg: string } {
+  if (isInCliff || lossSec >= 1.8) return { bg: '#FEE2E2', fg: '#991B1B' };
+  if (lossSec >= 0.8) return { bg: '#FEF3C7', fg: '#92400E' };
+  return { bg: '#DCFCE7', fg: '#166534' };
+}
 
 const PACE_OPTIONS: Array<{ id: PaceMode; label: string; activeClass: string }> = [
   { id: 'CONSERVE', label: 'Schon.', activeClass: 'active-conserve' },
@@ -56,6 +64,7 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
   onExitRace,
 }) => {
   const [activeTab, setActiveTab] = useState<RaceTab>('STRATEGY');
+  const [timingView, setTimingView] = useState<TimingViewMode>('LAPS');
   const [pitModalDriverId, setPitModalDriverId] = useState<string | null>(null);
   const [previewCompounds, setPreviewCompounds] = useState<Record<string, TireCompound>>({});
   const [pinnedPreviewDriverId, setPinnedPreviewDriverId] = useState<string | null>(null);
@@ -180,7 +189,9 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
             {playerCars.map((car) => {
               const driver = getDriverById(car.driverId);
               const tireSpec = TIRE_SPECS[car.compound];
-              const isCliff = car.tireLife <= tireSpec.cliffThreshold;
+              const tireInfo = getTirePerformanceInfo(car, raceState);
+              const isCliff = tireInfo.isInCliff;
+              const lossColors = getLossColors(tireInfo.wearLossSeconds, isCliff);
               const livePred =
                 car.pitPhase === 'NONE' && !car.finished
                   ? predictPitRejoin(
@@ -221,6 +232,29 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
                         {car.pitPhase !== 'NONE' ? 'IN BOX' : `${car.speedKmh} km/h`}
                       </span>
                     </div>
+                  </div>
+
+                  {/* Lap Times & Tire Pace Loss Strip */}
+                  <div className="lap-telemetry-strip">
+                    <div className="lap-metric">
+                      <span className="lap-metric-lbl">Letzte Rd.</span>
+                      <span className="mono">
+                        {car.lastLapTime ? formatLapTime(car.lastLapTime) : `~${formatLapTime(tireInfo.estimatedLapTime)}`}
+                      </span>
+                    </div>
+                    <div className="lap-metric">
+                      <span className="lap-metric-lbl">Beste / Pace</span>
+                      <span className="mono">
+                        {car.bestLapTime ? formatLapTime(car.bestLapTime) : `~${formatLapTime(tireInfo.estimatedLapTime)}`}
+                      </span>
+                    </div>
+                    <span
+                      className="loss-pill mono"
+                      style={{ background: lossColors.bg, color: lossColors.fg }}
+                      title="Aktueller Zeitverlust pro Runde durch Reifenverschleiß (vs. frische Reifen)"
+                    >
+                      🛞 {isCliff ? '⚠️ ' : ''}+{tireInfo.wearLossSeconds.toFixed(1)}s/Rd.
+                    </span>
                   </div>
 
                   {/* Tire Wear & ERS Bars */}
@@ -327,80 +361,218 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
 
         {activeTab === 'TIMING' && (
           <div className="timing-list">
-            {sortedCars.map((car) => {
-              const driver = getDriverById(car.driverId);
-              const team = getTeamById(car.teamId);
-              const tireSpec = TIRE_SPECS[car.compound];
-              const isPlayer = car.teamId === raceState.playerTeamId;
-              const showRejoinBefore =
-                activePrediction &&
-                activePrediction.driverId !== car.driverId &&
-                activePrediction.projectedPosition === car.position;
+            {/* Sub-mode switcher: Lap Times vs. Tire Degradation Analysis */}
+            <div className="timing-subtabs">
+              <button
+                type="button"
+                className={`comic-btn ${timingView === 'LAPS' ? 'comic-btn-dark' : 'comic-btn-secondary'}`}
+                style={{ fontSize: '0.74rem', padding: '6px 8px' }}
+                onClick={() => setTimingView('LAPS')}
+              >
+                ⏱️ Rundenzeiten
+              </button>
+              <button
+                type="button"
+                className={`comic-btn ${timingView === 'TIRES' ? 'comic-btn-dark' : 'comic-btn-secondary'}`}
+                style={{ fontSize: '0.74rem', padding: '6px 8px' }}
+                onClick={() => setTimingView('TIRES')}
+              >
+                🛞 Reifen-Verlust
+              </button>
+            </div>
 
-              return (
-                <React.Fragment key={car.driverId}>
-                  {showRejoinBefore && activePrediction && (
-                    <div
-                      className="timing-rejoin-marker"
-                      style={{
-                        background: activePrediction.inTraffic ? '#FFEDD5' : '#DCFCE7',
-                      }}
-                    >
-                      <span>
-                        ↳ 🎯 {getDriverById(activePrediction.driverId).code} Rejoin ca. P{activePrediction.projectedPosition}
-                      </span>
-                      <span>{activePrediction.trafficLabel}</span>
-                    </div>
-                  )}
+            {timingView === 'LAPS' ? (
+              <>
+                <div className="timing-col-header">
+                  <span>#</span>
+                  <span />
+                  <span>Fahrer</span>
+                  <span style={{ textAlign: 'right' }}>Letzte Rd.</span>
+                  <span style={{ textAlign: 'right' }}>Abstand</span>
+                  <span style={{ textAlign: 'right' }}>Rfn</span>
+                </div>
 
-                  <div className={`timing-row ${isPlayer ? 'is-player' : ''}`}>
-                    <span className="mono" style={{ fontWeight: 900 }}>
-                      {car.position}
-                    </span>
-                    <span
-                      style={{
-                        width: 6,
-                        height: 20,
-                        borderRadius: 3,
-                        background: team.primaryColor,
-                        border: '1.5px solid #14161F',
-                      }}
-                    />
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                      <strong style={{ fontSize: '0.82rem' }}>{driver.code}</strong>
-                      <span
-                        style={{
-                          fontSize: '0.68rem',
-                          color: 'var(--text-muted)',
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                        }}
-                      >
-                        {team.shortName}
-                      </span>
-                      {car.pitPhase !== 'NONE' && (
-                        <span className="comic-badge" style={{ background: '#FACC15', padding: '0 5px', fontSize: '0.62rem' }}>
-                          BOX
-                        </span>
+                {sortedCars.map((car) => {
+                  const driver = getDriverById(car.driverId);
+                  const team = getTeamById(car.teamId);
+                  const tireSpec = TIRE_SPECS[car.compound];
+                  const tireInfo = getTirePerformanceInfo(car, raceState);
+                  const isPlayer = car.teamId === raceState.playerTeamId;
+                  const isFastestLap =
+                    raceState.fastestLapDriverId === car.driverId &&
+                    car.lastLapTime !== null &&
+                    raceState.fastestLapTime !== null &&
+                    Math.abs(car.lastLapTime - raceState.fastestLapTime) < 0.01;
+                  const isPersonalBest =
+                    !isFastestLap &&
+                    car.lastLapTime !== null &&
+                    car.bestLapTime !== null &&
+                    Math.abs(car.lastLapTime - car.bestLapTime) < 0.01;
+                  const showRejoinBefore =
+                    activePrediction &&
+                    activePrediction.driverId !== car.driverId &&
+                    activePrediction.projectedPosition === car.position;
+
+                  return (
+                    <React.Fragment key={car.driverId}>
+                      {showRejoinBefore && activePrediction && (
+                        <div
+                          className="timing-rejoin-marker"
+                          style={{
+                            background: activePrediction.inTraffic ? '#FFEDD5' : '#DCFCE7',
+                          }}
+                        >
+                          <span>
+                            ↳ 🎯 {getDriverById(activePrediction.driverId).code} Rejoin ca. P{activePrediction.projectedPosition}
+                          </span>
+                          <span>{activePrediction.trafficLabel}</span>
+                        </div>
                       )}
+
+                      <div className={`timing-row ${isPlayer ? 'is-player' : ''}`}>
+                        <span className="mono" style={{ fontWeight: 900 }}>
+                          {car.position}
+                        </span>
+                        <span
+                          style={{
+                            width: 6,
+                            height: 20,
+                            borderRadius: 3,
+                            background: team.primaryColor,
+                            border: '1.5px solid #14161F',
+                          }}
+                        />
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                          <strong style={{ fontSize: '0.8rem' }}>{driver.code}</strong>
+                          <span
+                            style={{
+                              fontSize: '0.66rem',
+                              color: 'var(--text-muted)',
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {team.shortName}
+                          </span>
+                          {car.pitPhase !== 'NONE' && (
+                            <span className="comic-badge" style={{ background: '#FACC15', padding: '0 5px', fontSize: '0.6rem' }}>
+                              BOX
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className="mono"
+                          style={{
+                            textAlign: 'right',
+                            fontSize: '0.71rem',
+                            fontWeight: 800,
+                            color: isFastestLap ? '#7E22CE' : isPersonalBest ? '#15803D' : car.lastLapTime ? 'var(--ink)' : 'var(--text-muted)',
+                          }}
+                        >
+                          {car.lastLapTime ? formatLapTime(car.lastLapTime) : `~${formatLapTime(tireInfo.estimatedLapTime)}`}
+                        </span>
+                        <span className="mono" style={{ textAlign: 'right', fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                          {car.position === 1 ? 'LEAD' : `+${car.gapToLeader.toFixed(1)}s`}
+                        </span>
+                        <span
+                          className="tire-dot"
+                          style={{ background: tireSpec.color, color: tireSpec.textColor, justifySelf: 'end' }}
+                        >
+                          {tireSpec.shortLabel}
+                        </span>
+                      </div>
+                    </React.Fragment>
+                  );
+                })}
+              </>
+            ) : (
+              <>
+                <div
+                  className="comic-card-sm"
+                  style={{ padding: '6px 9px', fontSize: '0.71rem', fontWeight: 700, background: '#FEF9C3', marginBottom: 2 }}
+                >
+                  🛞 Zeigt pro Fahrer den aktuellen <strong>Zeitverlust durch Reifenverschleiß</strong> (vs. frische Reifen) & die aktuelle Pace.
+                </div>
+
+                {sortedCars.map((car) => {
+                  const driver = getDriverById(car.driverId);
+                  const team = getTeamById(car.teamId);
+                  const tireSpec = TIRE_SPECS[car.compound];
+                  const tireInfo = getTirePerformanceInfo(car, raceState);
+                  const lossColors = getLossColors(tireInfo.wearLossSeconds, tireInfo.isInCliff);
+                  const isPlayer = car.teamId === raceState.playerTeamId;
+                  const barPct = Math.min(100, (tireInfo.wearLossSeconds / 4.0) * 100);
+
+                  return (
+                    <div key={car.driverId} className={`tire-analysis-row ${isPlayer ? 'is-player' : ''}`}>
+                      <div className="tire-analysis-top">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span className="mono" style={{ fontWeight: 900, minWidth: 20 }}>
+                            P{car.position}
+                          </span>
+                          <span
+                            style={{
+                              width: 6,
+                              height: 16,
+                              borderRadius: 3,
+                              background: team.primaryColor,
+                              border: '1.5px solid #14161F',
+                            }}
+                          />
+                          <strong>{driver.code}</strong>
+                          <span
+                            className="tire-dot"
+                            style={{
+                              width: 19,
+                              height: 19,
+                              fontSize: '0.64rem',
+                              background: tireSpec.color,
+                              color: tireSpec.textColor,
+                            }}
+                          >
+                            {tireSpec.shortLabel}
+                          </span>
+                          <span className="mono" style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                            {Math.round(car.tireLife)}% · {car.tireAgeLaps} Rd.
+                          </span>
+                        </div>
+
+                        <span className="mono" style={{ fontSize: '0.71rem', fontWeight: 800 }}>
+                          Pace ~{formatLapTime(tireInfo.estimatedLapTime)}
+                        </span>
+                      </div>
+
+                      <div className="tire-analysis-bottom">
+                        <div className="loss-bar-track">
+                          <div
+                            className="loss-bar-fill"
+                            style={{
+                              width: `${barPct}%`,
+                              background: tireInfo.isInCliff || tireInfo.wearLossSeconds >= 1.8
+                                ? '#DC2626'
+                                : tireInfo.wearLossSeconds >= 0.8
+                                  ? '#F59E0B'
+                                  : '#22C55E',
+                            }}
+                          />
+                        </div>
+                        <span
+                          className="loss-pill mono"
+                          style={{ background: lossColors.bg, color: lossColors.fg, padding: '1px 6px', fontSize: '0.68rem' }}
+                        >
+                          {tireInfo.isInCliff ? '⚠️ ' : ''}+{tireInfo.wearLossSeconds.toFixed(1)}s/Rd.
+                        </span>
+                        <span className="mono" style={{ fontSize: '0.64rem', color: 'var(--text-muted)' }}>
+                          vs. Soft +{tireInfo.totalLossVsFreshSoft.toFixed(1)}s
+                        </span>
+                      </div>
                     </div>
-                    <span className="mono" style={{ textAlign: 'right', fontSize: '0.73rem' }}>
-                      {car.position === 1 ? 'LEADER' : `+${car.gapToLeader.toFixed(1)}s`}
-                    </span>
-                    <span className="mono" style={{ textAlign: 'right', fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                      {Math.round(car.tireLife)}%
-                    </span>
-                    <span
-                      className="tire-dot"
-                      style={{ background: tireSpec.color, color: tireSpec.textColor, justifySelf: 'end' }}
-                    >
-                      {tireSpec.shortLabel}
-                    </span>
-                  </div>
-                </React.Fragment>
-              );
-            })}
+                  );
+                })}
+              </>
+            )}
+
             {raceState.fastestLapDriverId && raceState.fastestLapTime && (
               <div
                 className="comic-card-sm"
@@ -431,6 +603,7 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
       {modalCar && modalPrediction && (
         <PitPlannerModal
           car={modalCar}
+          tireLossSeconds={getTirePerformanceInfo(modalCar, raceState).wearLossSeconds}
           selectedCompound={modalCompound}
           onSelectCompound={(comp) =>
             setPreviewCompounds((prev) => ({ ...prev, [modalCar.driverId]: comp }))
