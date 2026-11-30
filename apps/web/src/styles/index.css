@@ -843,3 +843,117 @@ button {
   background: #FEF08A;
   padding-top: 14px;
 }
+
+/* v0.2 Track Selector */
+.track-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.track-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  text-align: left;
+  background: var(--paper-card);
+  border: 2px solid var(--ink);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm);
+}
+
+.track-card.selected {
+  border-width: 3px;
+  background: color-mix(in srgb, var(--team-primary) 16%, white);
+  box-shadow: var(--shadow-md);
+}
+
+/* v0.2 Practice Setup Sliders */
+.setup-slider-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+}
+
+.setup-slider-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.comic-range {
+  width: 100%;
+  accent-color: var(--team-primary);
+  height: 8px;
+  cursor: pointer;
+}
+
+.setup-ends {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+/* v0.2 Qualifying Cutoff Line */
+.quali-cutoff {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 3px 8px;
+  background: #FEE2E2;
+  color: #991B1B;
+  border: 2px dashed #DC2626;
+  border-radius: 7px;
+  font-size: 0.68rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+/* v0.2 Track Weather & Safety Car Overlays */
+.track-weather-pill {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  background: rgba(255, 255, 255, 0.95);
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.69rem;
+  font-weight: 800;
+  box-shadow: 1.5px 1.5px 0 var(--ink);
+  pointer-events: none;
+}
+
+.track-sc-banner {
+  position: absolute;
+  top: 34px;
+  left: 8px;
+  right: 8px;
+  background: #FACC15;
+  color: #14161F;
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  padding: 4px 9px;
+  font-size: 0.72rem;
+  font-weight: 900;
+  text-align: center;
+  box-shadow: 2px 2px 0 var(--ink);
+  pointer-events: none;
+}
+
+.compound-grid-5 {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+}
+

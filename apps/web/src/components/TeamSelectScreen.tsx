@@ -3,6 +3,7 @@ import {
   DRIVERS,
   TEAMS,
   TIRE_SPECS,
+  TRACKS,
   type Team,
   type TireCompound,
 } from '@owm/sim-core';
@@ -12,11 +13,14 @@ import { SponsorBadge } from './SponsorBadge';
 interface TeamSelectScreenProps {
   selectedTeamId: string;
   onSelectTeam: (teamId: string) => void;
+  selectedTrackId: string;
+  onSelectTrack: (trackId: string) => void;
   totalLaps: number;
   onChangeLaps: (laps: number) => void;
   startingCompounds: Record<string, TireCompound>;
   onChangeStartingCompound: (driverId: string, compound: TireCompound) => void;
-  onStartRace: () => void;
+  onStartWeekend: () => void;
+  onStartQuickRace: () => void;
 }
 
 const COMPOUNDS: TireCompound[] = ['SOFT', 'MEDIUM', 'HARD'];
@@ -29,11 +33,14 @@ function ratingToStars(rating: number): string {
 export const TeamSelectScreen: React.FC<TeamSelectScreenProps> = ({
   selectedTeamId,
   onSelectTeam,
+  selectedTrackId,
+  onSelectTrack,
   totalLaps,
   onChangeLaps,
   startingCompounds,
   onChangeStartingCompound,
-  onStartRace,
+  onStartWeekend,
+  onStartQuickRace,
 }) => {
   const selectedTeam: Team = TEAMS.find((t) => t.id === selectedTeamId) ?? TEAMS[0];
   const teamDrivers = DRIVERS.filter((d) => d.teamId === selectedTeam.id);
@@ -43,13 +50,13 @@ export const TeamSelectScreen: React.FC<TeamSelectScreenProps> = ({
       <header className="team-header">
         <div>
           <h1 className="header-title">Open Wheel Manager</h1>
-          <div className="header-subtitle">Rennstall wählen & Strategie starten</div>
+          <div className="header-subtitle">Rennstall & Strecke wählen</div>
         </div>
         <span
           className="comic-badge"
           style={{ background: '#FFFFFF', color: '#14161F' }}
         >
-          v0.1.2
+          v0.2.0
         </span>
       </header>
       <div className="team-header-stripe" />
@@ -77,14 +84,14 @@ export const TeamSelectScreen: React.FC<TeamSelectScreenProps> = ({
           </div>
 
           <div>
-            <div className="section-label">Deine Fahrer & Startreifen</div>
+            <div className="section-label">Deine Fahrer & Standard-Startreifen</div>
             <div className="driver-setup-grid">
               {teamDrivers.map((driver) => {
                 const activeComp = startingCompounds[driver.id] ?? 'MEDIUM';
                 return (
                   <div key={driver.id} className="driver-setup-box">
                     <div className="driver-setup-head">
-                      <ComicPortrait driver={driver} team={selectedTeam} size={48} />
+                      <ComicPortrait driver={driver} team={selectedTeam} size={46} />
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontWeight: 900, fontSize: '0.82rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {driver.firstName} {driver.lastName}
@@ -121,8 +128,37 @@ export const TeamSelectScreen: React.FC<TeamSelectScreenProps> = ({
             </div>
           </div>
 
+          {/* Track Selector (4 Circuits) */}
           <div>
-            <div className="section-label">Renndistanz · Autodromo del Sole</div>
+            <div className="section-label">Strecke wählen (4 Grand-Prix-Kurse)</div>
+            <div className="track-grid">
+              {TRACKS.map((trk) => {
+                const isSel = trk.id === selectedTrackId;
+                return (
+                  <button
+                    key={trk.id}
+                    type="button"
+                    className={`track-card ${isSel ? 'selected' : ''}`}
+                    onClick={() => onSelectTrack(trk.id)}
+                  >
+                    <div style={{ fontWeight: 900, fontSize: '0.8rem', lineHeight: 1.15 }}>
+                      {trk.flag} {trk.name}
+                    </div>
+                    <div style={{ fontSize: '0.65rem', fontWeight: 700, color: 'var(--text-muted)' }}>
+                      {trk.tagline}
+                    </div>
+                    <div style={{ display: 'flex', gap: 5, fontSize: '0.64rem', fontWeight: 800, marginTop: 2 }}>
+                      <span>🌧️ {Math.round(trk.rainChance * 100)}%</span>
+                      <span>🚗 SC {Math.round(trk.safetyCarChance * 100)}%</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <div className="section-label">Renndistanz</div>
             <div className="laps-row">
               {[
                 { laps: 12, label: '12 Rd. Sprint' },
@@ -142,13 +178,23 @@ export const TeamSelectScreen: React.FC<TeamSelectScreenProps> = ({
             </div>
           </div>
 
-          <button
-            type="button"
-            className="comic-btn comic-btn-primary comic-btn-lg"
-            onClick={onStartRace}
-          >
-            🏁 Rennen Starten!
-          </button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <button
+              type="button"
+              className="comic-btn comic-btn-primary comic-btn-lg"
+              onClick={onStartWeekend}
+            >
+              🗓️ Rennwochenende starten (Training → Quali → GP)
+            </button>
+            <button
+              type="button"
+              className="comic-btn comic-btn-secondary"
+              style={{ width: '100%', padding: '9px 12px', fontSize: '0.8rem' }}
+              onClick={onStartQuickRace}
+            >
+              ⚡ Schnellstart: Direkt ins Rennen
+            </button>
+          </div>
         </section>
 
         {/* All 10 Teams Grid */}

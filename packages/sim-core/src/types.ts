@@ -1,8 +1,12 @@
-export type TireCompound = 'SOFT' | 'MEDIUM' | 'HARD';
+export type TireCompound = 'SOFT' | 'MEDIUM' | 'HARD' | 'INTER' | 'WET';
 
 export type PaceMode = 'CONSERVE' | 'NORMAL' | 'PUSH' | 'ATTACK';
 
 export type ErsMode = 'HARVEST' | 'BALANCED' | 'OVERTAKE';
+
+export type WeatherCondition = 'DRY' | 'LIGHT_RAIN' | 'RAIN' | 'HEAVY_RAIN';
+
+export type SafetyCarStatus = 'NONE' | 'VSC' | 'SC';
 
 export interface Sponsor {
   id: string;
@@ -32,13 +36,9 @@ export interface Driver {
   number: number;
   nationality: string;
   teamId: string;
-  /** 1..100 */
   pace: number;
-  /** 1..100 */
   tireManagement: number;
-  /** 1..100 */
   overtaking: number;
-  /** 1..100 */
   consistency: number;
   portrait: PortraitStyle;
 }
@@ -51,23 +51,35 @@ export interface Team {
   secondaryColor: string;
   accentColor: string;
   textOnPrimary: string;
-  /** 1..100 */
   carPerformance: number;
-  /** 1..100 */
   tireWearRating: number;
-  /** Base pit box stationary time in seconds (e.g. 2.2 - 3.0) */
   pitStopBaseSeconds: number;
   sponsors: [Sponsor, Sponsor];
+}
+
+export interface CarSetup {
+  /** 1..100 (Low drag -> High downforce) */
+  wings: number;
+  /** 1..100 (Soft -> Stiff suspension) */
+  suspension: number;
+  /** 1..100 (Acceleration -> Top speed) */
+  gearing: number;
+}
+
+export interface SetupFeedback {
+  wingsHint: string;
+  suspensionHint: string;
+  gearingHint: string;
+  /** 0..100 */
+  matchScore: number;
+  lapBonusSeconds: number;
 }
 
 export interface TrackControlPoint {
   x: number;
   y: number;
-  /** Relative corner speed factor (0.55 = slow hairpin, 1.0 = full throttle straight) */
   speedFactor: number;
-  /** Whether to draw comic red/white kerbs at this segment */
   hasKerb?: boolean;
-  /** Whether overtaking/DRS boost is active here */
   isDrsZone?: boolean;
 }
 
@@ -75,10 +87,20 @@ export interface TrackDefinition {
   id: string;
   name: string;
   country: string;
+  flag: string;
+  tagline: string;
   baseLapTimeSeconds: number;
   pitLaneLossSeconds: number;
   pitEntryProgress: number;
   pitExitProgress: number;
+  /** Multiplier for tire wear (e.g. 0.75 low wear, 1.3 high wear) */
+  tireWearMultiplier: number;
+  /** 0..1 chance of rain occurring during the race */
+  rainChance: number;
+  /** 0..1 relative chance of SC/VSC incidents */
+  safetyCarChance: number;
+  /** Hidden ideal setup for Practice session */
+  idealSetup: CarSetup;
   controlPoints: TrackControlPoint[];
   pitControlPoints: Array<{ x: number; y: number }>;
   decorations: Array<{ x: number; y: number; type: 'tree' | 'grandstand' | 'tent' | 'flag'; rotation?: number }>;
@@ -89,38 +111,25 @@ export type PitPhase = 'NONE' | 'ENTERING' | 'IN_BOX' | 'EXITING';
 export interface CarState {
   driverId: string;
   teamId: string;
-  /** 1..20 */
   position: number;
-  /** Starting grid position */
   gridPosition: number;
-  /** Current lap (1-indexed) */
   lap: number;
-  /** 0..1 around track */
   lapProgress: number;
-  /** Continuous race distance in laps: (lap - 1) + lapProgress */
   totalDistance: number;
-  /** Lateral offset (-1..1) for overtaking visual */
   lateralOffset: number;
-  /** Current speed in km/h (approximate for telemetry) */
   speedKmh: number;
-  /** Tire state */
   compound: TireCompound;
-  /** 100 = brand new, 0 = dead */
   tireLife: number;
-  /** Tire age in laps */
   tireAgeLaps: number;
-  /** ERS battery 0..100 */
   ersBattery: number;
-  /** Strategy controls */
   paceMode: PaceMode;
   ersMode: ErsMode;
-  /** Pit stop state */
+  setupBonusSeconds: number;
   pitRequested: boolean;
   nextPitCompound: TireCompound;
   pitPhase: PitPhase;
   pitBoxTimer: number;
   pitStopsCompleted: number;
-  /** Timing */
   currentLapTime: number;
   lastLapTime: number | null;
   bestLapTime: number | null;
@@ -128,24 +137,58 @@ export interface CarState {
   intervalToAhead: number;
   finished: boolean;
   finishTime: number | null;
-  /** Tracked for radio/events */
   lastCliffWarned: boolean;
+  lastWrongTireWarned: boolean;
 }
 
 export interface RaceEvent {
   id: string;
   raceTime: number;
   lap: number;
-  type: 'START' | 'OVERTAKE' | 'PIT_IN' | 'PIT_OUT' | 'FASTEST_LAP' | 'TIRE_CLIFF' | 'UNDERCUT' | 'FINISH';
+  type:
+    | 'START'
+    | 'OVERTAKE'
+    | 'PIT_IN'
+    | 'PIT_OUT'
+    | 'FASTEST_LAP'
+    | 'TIRE_CLIFF'
+    | 'UNDERCUT'
+    | 'WEATHER'
+    | 'SAFETY_CAR'
+    | 'FINISH';
   message: string;
   driverId?: string;
   teamId?: string;
+}
+
+export interface WeatherForecast {
+  condition: WeatherCondition;
+  /** Approx laps until this change arrives (0 = current) */
+  inLaps: number;
+  /** 50..95% forecast confidence */
+  confidence: number;
+}
+
+export interface WeatherState {
+  current: WeatherCondition;
+  /** 0 = bone dry, 100 = flooded */
+  trackWetness: number;
+  forecast: WeatherForecast | null;
+}
+
+export interface SafetyCarInfo {
+  status: SafetyCarStatus;
+  lapsRemaining: number;
+  reason: string;
+  /** Track progress 0..1 of the physical Safety Car when status === 'SC' */
+  scProgress: number;
 }
 
 export interface PitRejoinPrediction {
   driverId: string;
   nextCompound: TireCompound;
   totalPitLossSeconds: number;
+  isCheapPitWindow: boolean;
   projectedPosition: number;
   currentPosition: number;
   positionsLost: number;
@@ -164,8 +207,15 @@ export interface PitRejoinPrediction {
 
 export interface RaceConfig {
   playerTeamId: string;
+  trackId: string;
   totalLaps: number;
   startingCompounds: Record<string, TireCompound>;
+  /** Optional starting grid from Qualifying (array of driverIds P1..P20) */
+  gridOrder?: string[];
+  /** Optional setup lap bonus per driverId (negative = faster) */
+  setupBonuses?: Record<string, number>;
+  /** Optional starting weather */
+  initialWeather?: WeatherCondition;
   seed?: number;
 }
 
@@ -176,6 +226,8 @@ export interface RaceState {
   currentLeaderLap: number;
   playerTeamId: string;
   trackId: string;
+  weather: WeatherState;
+  safetyCar: SafetyCarInfo;
   cars: CarState[];
   events: RaceEvent[];
   fastestLapDriverId: string | null;
@@ -194,15 +246,30 @@ export interface SampledTrackPoint {
 }
 
 export interface TirePerformanceInfo {
-  /** Seconds per lap lost compared to a brand-new tire of the same compound */
   wearLossSeconds: number;
-  /** Seconds per lap slower/faster due to compound choice vs. fresh Soft */
+  /** Extra seconds lost per lap due to wrong tire for current track wetness */
+  weatherMismatchSeconds: number;
   compoundDeltaVsSoft: number;
-  /** Total seconds per lap slower than fresh Soft tires */
   totalLossVsFreshSoft: number;
-  /** Whether the tire has crossed the performance cliff */
   isInCliff: boolean;
-  /** Estimated current lap time in seconds given current tire wear, pace, ERS & fuel */
+  isWrongTireForWeather: boolean;
   estimatedLapTime: number;
 }
 
+export type QualifyingRound = 'Q1' | 'Q2' | 'Q3' | 'DONE';
+
+export interface QualifyingEntry {
+  driverId: string;
+  teamId: string;
+  bestTime: number | null;
+  compound: TireCompound;
+  eliminatedIn: 'Q1' | 'Q2' | null;
+  gridPosition: number;
+}
+
+export interface QualifyingState {
+  trackId: string;
+  weather: WeatherCondition;
+  round: QualifyingRound;
+  entries: QualifyingEntry[];
+}

@@ -1,5 +1,4 @@
 import {
-  AUTODROMO_DEL_SOLE,
   DRIVERS,
   getDriverById,
   getTeamById,
@@ -16,9 +15,10 @@ import type {
   RaceEvent,
   RaceState,
   TireCompound,
+  TirePerformanceInfo,
+  WeatherCondition,
 } from './types.js';
 
-/** Deterministic PRNG (mulberry32) so simulations are reproducible across client & future server */
 function createRng(seed: number): () => number {
   let a = seed >>> 0;
   return () => {
@@ -43,6 +43,13 @@ const ERS_MODIFIERS: Record<ErsMode, { lapDelta: number; batteryPerSec: number }
   OVERTAKE: { lapDelta: -0.75, batteryPerSec: -2.4 },
 };
 
+export const WEATHER_LABELS: Record<WeatherCondition, { label: string; icon: string }> = {
+  DRY: { label: 'Trocken', icon: '☀️' },
+  LIGHT_RAIN: { label: 'Leichter Regen', icon: '🌦️' },
+  RAIN: { label: 'Regen', icon: '🌧️' },
+  HEAVY_RAIN: { label: 'Starkregen', icon: '⛈️' },
+};
+
 function computeTireWearPenalty(compound: TireCompound, tireLife: number): number {
   const tireSpec = TIRE_SPECS[compound];
   const usedFraction = (100 - tireLife) / 100;
@@ -54,52 +61,93 @@ function computeTireWearPenalty(compound: TireCompound, tireLife: number): numbe
   return wearPenalty;
 }
 
-function computeEffectiveLapTime(car: CarState, baseLapTime: number, totalLaps: number): number {
+/**
+ * Extra seconds/lap lost when running the wrong tire for current track wetness (0..100).
+ */
+export function computeWeatherTirePenalty(compound: TireCompound, trackWetness: number): number {
+  if (!TIRE_SPECS[compound].isWet) {
+    // Slicks on wet track
+    if (trackWetness <= 18) return 0;
+    const excess = (trackWetness - 18) / 82;
+    return excess * excess * 11.5 + excess * 2.5;
+  }
+  if (compound === 'INTER') {
+    // Intermediates optimal between 20% and 70% wetness
+    if (trackWetness < 16) return ((16 - trackWetness) / 16) * 3.8;
+    if (trackWetness > 72) return ((trackWetness - 72) / 28) * 3.6;
+    return 0;
+  }
+  // Full WET optimal above 62% wetness
+  if (trackWetness < 58) {
+    return ((58 - trackWetness) / 58) * 6.5;
+  }
+  return 0;
+}
+
+function computeEffectiveLapTime(
+  car: CarState,
+  baseLapTime: number,
+  totalLaps: number,
+  trackWetness: number
+): number {
   const driver = getDriverById(car.driverId);
   const team = getTeamById(car.teamId);
   const tireSpec = TIRE_SPECS[car.compound];
 
-  // Car performance & driver pace (centered around rating 85)
   const carDelta = (85 - team.carPerformance) * 0.09;
   const driverDelta = (85 - driver.pace) * 0.045;
-
-  // Tire wear & cliff penalty
   const wearPenalty = computeTireWearPenalty(car.compound, car.tireLife);
+  const weatherMismatch = computeWeatherTirePenalty(car.compound, trackWetness);
 
-  // Fuel load (cars get slightly faster as fuel burns)
+  // Base rain slowdown even on optimal wet tires
+  const trackWetSlowdown = (trackWetness / 100) * 4.2;
+
   const lapsRemaining = Math.max(0, totalLaps - car.lap);
   const fuelPenalty = (lapsRemaining / Math.max(1, totalLaps)) * 1.1;
 
-  // Pace & ERS
   const paceMod = PACE_MODIFIERS[car.paceMode].lapDelta;
   const ersMod = car.ersBattery > 2 || car.ersMode !== 'OVERTAKE' ? ERS_MODIFIERS[car.ersMode].lapDelta : 0;
 
   return Math.max(
     baseLapTime * 0.85,
-    baseLapTime + carDelta + driverDelta + tireSpec.paceDeltaSeconds + wearPenalty + fuelPenalty + paceMod + ersMod
+    baseLapTime +
+      carDelta +
+      driverDelta +
+      car.setupBonusSeconds +
+      tireSpec.paceDeltaSeconds +
+      wearPenalty +
+      weatherMismatch +
+      trackWetSlowdown +
+      fuelPenalty +
+      paceMod +
+      ersMod
   );
 }
 
-/**
- * Computes how much time per lap a driver is currently losing due to tire wear & compound.
- */
-export function getTirePerformanceInfo(car: CarState, state: RaceState) {
+export function getTirePerformanceInfo(car: CarState, state: RaceState): TirePerformanceInfo {
   const track = getTrackById(state.trackId);
   const tireSpec = TIRE_SPECS[car.compound];
   const wearLossSeconds = computeTireWearPenalty(car.compound, car.tireLife);
+  const weatherMismatchSeconds = computeWeatherTirePenalty(car.compound, state.weather.trackWetness);
   const compoundDeltaVsSoft = tireSpec.paceDeltaSeconds - TIRE_SPECS.SOFT.paceDeltaSeconds;
-  const totalLossVsFreshSoft = wearLossSeconds + compoundDeltaVsSoft;
-  const estimatedLapTime = computeEffectiveLapTime(car, track.baseLapTimeSeconds, state.totalLaps);
+  const totalLossVsFreshSoft = wearLossSeconds + weatherMismatchSeconds + compoundDeltaVsSoft;
+  const estimatedLapTime = computeEffectiveLapTime(
+    car,
+    track.baseLapTimeSeconds,
+    state.totalLaps,
+    state.weather.trackWetness
+  );
 
   return {
     wearLossSeconds,
+    weatherMismatchSeconds,
     compoundDeltaVsSoft,
     totalLossVsFreshSoft,
     isInCliff: car.tireLife < tireSpec.cliffThreshold,
+    isWrongTireForWeather: weatherMismatchSeconds >= 2.2,
     estimatedLapTime,
   };
 }
-
 
 export class RaceSimulation {
   private state: RaceState;
@@ -108,35 +156,59 @@ export class RaceSimulation {
   private displayOrder: string[] = [];
   private overtakeHoldTimers = new Map<string, number>();
 
+  // Weather & Safety Car schedule
+  private weatherSchedule: Array<{ triggerLap: number; condition: WeatherCondition; confidence: number }> = [];
+  private nextWeatherIdx = 0;
+  private lastScCheckLap = 1;
+  private scCooldownLaps = 0;
+
   constructor(config: RaceConfig) {
     this.rng = createRng(config.seed ?? 202601);
-    const track = AUTODROMO_DEL_SOLE;
+    const track = getTrackById(config.trackId);
 
-    // Build realistic qualifying grid order (car + driver + small random variance)
-    const ranked = DRIVERS.map((driver) => {
+    const initialWeather: WeatherCondition = config.initialWeather ?? 'DRY';
+    const initialWetness =
+      initialWeather === 'HEAVY_RAIN' ? 84 : initialWeather === 'RAIN' ? 58 : initialWeather === 'LIGHT_RAIN' ? 28 : 0;
+
+    // Build weather timeline for the race
+    this.buildWeatherSchedule(config.totalLaps, track.rainChance, initialWeather);
+
+    // Determine starting grid (from Qualifying if provided, else realistic pace ranking)
+    let orderedDrivers = [...DRIVERS];
+    if (config.gridOrder && config.gridOrder.length === DRIVERS.length) {
+      orderedDrivers = config.gridOrder.map((id) => getDriverById(id));
+    } else {
+      orderedDrivers = DRIVERS.map((driver) => {
+        const team = getTeamById(driver.teamId);
+        const score = team.carPerformance * 0.68 + driver.pace * 0.32 + (this.rng() - 0.5) * 4.2;
+        return { driver, score };
+      })
+        .sort((a, b) => b.score - a.score)
+        .map((x) => x.driver);
+    }
+
+    const cars: CarState[] = orderedDrivers.map((driver, idx) => {
       const team = getTeamById(driver.teamId);
-      const score = team.carPerformance * 0.68 + driver.pace * 0.32 + (this.rng() - 0.5) * 4.2;
-      return { driver, team, score };
-    }).sort((a, b) => b.score - a.score);
-
-    const cars: CarState[] = ranked.map((entry, idx) => {
-      const isPlayer = entry.team.id === config.playerTeamId;
+      const isPlayer = team.id === config.playerTeamId;
       let startCompound: TireCompound;
-      if (isPlayer && config.startingCompounds[entry.driver.id]) {
-        startCompound = config.startingCompounds[entry.driver.id];
+
+      if (isPlayer && config.startingCompounds[driver.id]) {
+        startCompound = config.startingCompounds[driver.id];
+      } else if (initialWetness >= 60) {
+        startCompound = 'WET';
+      } else if (initialWetness >= 20) {
+        startCompound = 'INTER';
       } else {
-        // AI picks sensible starting compounds: front runners mostly Medium/Soft
         const r = this.rng();
         startCompound = idx < 6 ? (r < 0.55 ? 'MEDIUM' : 'SOFT') : r < 0.35 ? 'SOFT' : r < 0.8 ? 'MEDIUM' : 'HARD';
       }
 
-      // Stagger grid spacing slightly behind start line (lap 1 starts cleanly)
       const gridOffset = idx * 0.0042;
       const startProgress = ((1 - 0.01 - gridOffset) % 1 + 1) % 1;
 
       return {
-        driverId: entry.driver.id,
-        teamId: entry.team.id,
+        driverId: driver.id,
+        teamId: team.id,
         position: idx + 1,
         gridPosition: idx + 1,
         lap: 1,
@@ -150,8 +222,9 @@ export class RaceSimulation {
         ersBattery: 92,
         paceMode: 'NORMAL',
         ersMode: 'BALANCED',
+        setupBonusSeconds: config.setupBonuses?.[driver.id] ?? 0,
         pitRequested: false,
-        nextPitCompound: startCompound === 'SOFT' ? 'MEDIUM' : 'HARD',
+        nextPitCompound: startCompound === 'SOFT' ? 'MEDIUM' : startCompound === 'INTER' ? 'INTER' : 'HARD',
         pitPhase: 'NONE',
         pitBoxTimer: 0,
         pitStopsCompleted: 0,
@@ -163,6 +236,7 @@ export class RaceSimulation {
         finished: false,
         finishTime: null,
         lastCliffWarned: false,
+        lastWrongTireWarned: false,
       };
     });
 
@@ -175,6 +249,17 @@ export class RaceSimulation {
       currentLeaderLap: 1,
       playerTeamId: config.playerTeamId,
       trackId: track.id,
+      weather: {
+        current: initialWeather,
+        trackWetness: initialWetness,
+        forecast: this.computeForecast(1),
+      },
+      safetyCar: {
+        status: 'NONE',
+        lapsRemaining: 0,
+        reason: '',
+        scProgress: 0,
+      },
       cars,
       events: [
         {
@@ -182,11 +267,63 @@ export class RaceSimulation {
           raceTime: 0,
           lap: 1,
           type: 'START',
-          message: `Startaufstellung in ${track.name} bereit. Lichter gehen gleich aus!`,
+          message: `${track.flag} Startaufstellung in ${track.name} (${WEATHER_LABELS[initialWeather].icon} ${WEATHER_LABELS[initialWeather].label}).`,
         },
       ],
       fastestLapDriverId: null,
       fastestLapTime: null,
+    };
+  }
+
+  private buildWeatherSchedule(totalLaps: number, rainChance: number, initial: WeatherCondition): void {
+    this.weatherSchedule = [];
+    if (totalLaps < 8) return;
+
+    if (initial === 'DRY') {
+      if (this.rng() < rainChance) {
+        const startLap = Math.max(3, Math.floor(totalLaps * (0.28 + this.rng() * 0.34)));
+        const heavy = this.rng() < 0.35;
+        this.weatherSchedule.push({
+          triggerLap: startLap,
+          condition: heavy ? 'RAIN' : 'LIGHT_RAIN',
+          confidence: 70 + Math.floor(this.rng() * 21),
+        });
+        if (heavy && startLap + 3 < totalLaps - 2) {
+          this.weatherSchedule.push({
+            triggerLap: startLap + 3,
+            condition: 'HEAVY_RAIN',
+            confidence: 65 + Math.floor(this.rng() * 25),
+          });
+        }
+        const clearLap = startLap + 5 + Math.floor(this.rng() * 4);
+        if (clearLap < totalLaps - 1) {
+          this.weatherSchedule.push({
+            triggerLap: clearLap,
+            condition: 'DRY',
+            confidence: 75 + Math.floor(this.rng() * 18),
+          });
+        }
+      }
+    } else {
+      // Started wet -> chance to dry out mid-race!
+      const dryLap = Math.max(4, Math.floor(totalLaps * (0.35 + this.rng() * 0.3)));
+      this.weatherSchedule.push({
+        triggerLap: dryLap,
+        condition: 'DRY',
+        confidence: 72 + Math.floor(this.rng() * 20),
+      });
+    }
+  }
+
+  private computeForecast(currentLap: number) {
+    const next = this.weatherSchedule[this.nextWeatherIdx];
+    if (!next) return null;
+    const inLaps = Math.max(1, next.triggerLap - currentLap);
+    if (inLaps > 6) return null;
+    return {
+      condition: next.condition,
+      inLaps,
+      confidence: next.confidence,
     };
   }
 
@@ -200,8 +337,8 @@ export class RaceSimulation {
       id: this.nextEventId(),
       ...event,
     });
-    if (this.state.events.length > 60) {
-      this.state.events.length = 60;
+    if (this.state.events.length > 70) {
+      this.state.events.length = 70;
     }
   }
 
@@ -216,23 +353,19 @@ export class RaceSimulation {
         raceTime: 0,
         lap: 1,
         type: 'START',
-        message: 'LICHTER AUS! Der Grand Prix läuft!',
+        message: '🏁 LICHTER AUS! Der Grand Prix läuft!',
       });
     }
   }
 
   public setDriverPace(driverId: string, paceMode: PaceMode): void {
     const car = this.state.cars.find((c) => c.driverId === driverId);
-    if (car && !car.finished) {
-      car.paceMode = paceMode;
-    }
+    if (car && !car.finished) car.paceMode = paceMode;
   }
 
   public setDriverErs(driverId: string, ersMode: ErsMode): void {
     const car = this.state.cars.find((c) => c.driverId === driverId);
-    if (car && !car.finished) {
-      car.ersMode = ersMode;
-    }
+    if (car && !car.finished) car.ersMode = ersMode;
   }
 
   public requestPitStop(driverId: string, nextCompound: TireCompound): void {
@@ -247,7 +380,7 @@ export class RaceSimulation {
         type: 'PIT_IN',
         driverId,
         teamId: car.teamId,
-        message: `Boxenstopp für ${driver.code} angefordert → frische ${TIRE_SPECS[nextCompound].label}-Reifen!`,
+        message: `🔧 Boxenstopp für ${driver.code} angefordert → ${TIRE_SPECS[nextCompound].label}!`,
       });
     }
   }
@@ -259,9 +392,6 @@ export class RaceSimulation {
     }
   }
 
-  /**
-   * Advances simulation by dtSeconds (recommended fixed sub-steps <= 0.25s).
-   */
   public step(dtSeconds: number): RaceState {
     if (this.state.status !== 'RACING') return this.state;
 
@@ -275,18 +405,117 @@ export class RaceSimulation {
     return this.state;
   }
 
+  private stepWeather(dt: number): void {
+    const next = this.weatherSchedule[this.nextWeatherIdx];
+    if (next && this.state.currentLeaderLap >= next.triggerLap) {
+      this.state.weather.current = next.condition;
+      this.nextWeatherIdx += 1;
+      const info = WEATHER_LABELS[next.condition];
+      this.pushEvent({
+        raceTime: this.state.raceTime,
+        lap: this.state.currentLeaderLap,
+        type: 'WEATHER',
+        message: `${info.icon} Wetterwechsel! Jetzt: ${info.label} auf der Strecke!`,
+      });
+    }
+
+    // Smoothly evolve track wetness
+    const targetWetness =
+      this.state.weather.current === 'HEAVY_RAIN'
+        ? 92
+        : this.state.weather.current === 'RAIN'
+          ? 64
+          : this.state.weather.current === 'LIGHT_RAIN'
+            ? 34
+            : 0;
+    const rate = targetWetness > this.state.weather.trackWetness ? 0.55 : 0.32;
+    const diff = targetWetness - this.state.weather.trackWetness;
+    if (Math.abs(diff) > 0.05) {
+      this.state.weather.trackWetness = Math.max(
+        0,
+        Math.min(100, this.state.weather.trackWetness + Math.sign(diff) * Math.min(Math.abs(diff), rate * dt))
+      );
+    }
+
+    this.state.weather.forecast = this.computeForecast(this.state.currentLeaderLap);
+  }
+
+  private checkSafetyCarOnNewLap(leaderLap: number, track: ReturnType<typeof getTrackById>): void {
+    if (leaderLap <= this.lastScCheckLap) return;
+    this.lastScCheckLap = leaderLap;
+
+    // Count down active SC / VSC
+    if (this.state.safetyCar.status !== 'NONE') {
+      this.state.safetyCar.lapsRemaining -= 1;
+      if (this.state.safetyCar.lapsRemaining <= 0) {
+        const was = this.state.safetyCar.status === 'SC' ? 'Safety Car' : 'Virtual Safety Car';
+        this.state.safetyCar = { status: 'NONE', lapsRemaining: 0, reason: '', scProgress: 0 };
+        this.scCooldownLaps = 5;
+        this.pushEvent({
+          raceTime: this.state.raceTime,
+          lap: leaderLap,
+          type: 'SAFETY_CAR',
+          message: `🟢 ${was} kommt rein – RENNEN WIEDER FREIGEGEBEN!`,
+        });
+      }
+      return;
+    }
+
+    if (this.scCooldownLaps > 0) {
+      this.scCooldownLaps -= 1;
+      return;
+    }
+
+    // No new SC on lap 1 or final 2 laps
+    if (leaderLap < 3 || leaderLap > this.state.totalLaps - 2) return;
+
+    const rainBoost = this.state.weather.trackWetness > 25 ? 1.55 : 1.0;
+    const perLapChance = (track.safetyCarChance * 0.14 * rainBoost);
+    if (this.rng() < perLapChance) {
+      const isFullSc = this.rng() < 0.55;
+      const reasons = [
+        'Trümmerteile in Sektor 2',
+        'Ausrutscher im Kiesbett',
+        'Kollision im Mittelfeld',
+        'Stehendes Fahrzeug am Streckenrand',
+      ];
+      const reason = reasons[Math.floor(this.rng() * reasons.length)];
+      const leader = this.state.cars.find((c) => c.position === 1);
+      this.state.safetyCar = {
+        status: isFullSc ? 'SC' : 'VSC',
+        lapsRemaining: isFullSc ? 3 : 2,
+        reason,
+        scProgress: leader ? (leader.lapProgress + 0.03) % 1 : 0,
+      };
+      this.pushEvent({
+        raceTime: this.state.raceTime,
+        lap: leaderLap,
+        type: 'SAFETY_CAR',
+        message: isFullSc
+          ? `🚗 SAFETY CAR! ${reason} – Feld rückt zusammen! Günstiges Boxenfenster!`
+          : `🟡 VIRTUAL SAFETY CAR! ${reason} – Tempo gedrosselt, günstiger Boxenstopp!`,
+      });
+    }
+  }
+
   private stepInternal(dt: number): void {
     const track = getTrackById(this.state.trackId);
     this.state.raceTime += dt;
+    this.stepWeather(dt);
 
-    // Track previous positions to detect overtakes
     const prevPos = new Map<string, number>();
     for (const car of this.state.cars) {
       prevPos.set(car.driverId, car.position);
     }
 
-    // Sort current order for traffic/slipstream checks
     const sorted = [...this.state.cars].sort((a, b) => b.totalDistance - a.totalDistance);
+    const scStatus = this.state.safetyCar.status;
+    const leaderDist = sorted[0]?.totalDistance ?? 0;
+
+    // Move physical Safety Car slightly ahead of leader
+    if (scStatus === 'SC' && sorted[0]) {
+      this.state.safetyCar.scProgress = (sorted[0].lapProgress + 0.025) % 1;
+    }
 
     for (let rank = 0; rank < sorted.length; rank++) {
       const car = sorted[rank];
@@ -299,12 +528,10 @@ export class RaceSimulation {
       const team = getTeamById(car.teamId);
       const tireSpec = TIRE_SPECS[car.compound];
 
-      // AI strategy decision making
       if (car.teamId !== this.state.playerTeamId) {
         this.runAiStrategy(car);
       }
 
-      // ERS battery update
       const ersRate = ERS_MODIFIERS[car.ersMode].batteryPerSec;
       car.ersBattery = Math.max(0, Math.min(100, car.ersBattery + ersRate * dt));
       if (car.ersBattery <= 1 && car.ersMode === 'OVERTAKE') {
@@ -313,82 +540,136 @@ export class RaceSimulation {
 
       car.currentLapTime += dt;
 
-      // Pitlane handling
       if (car.pitPhase !== 'NONE') {
         this.stepPitCar(car, dt, track);
         continue;
       }
 
-      // Effective lap time
-      let lapTime = computeEffectiveLapTime(car, track.baseLapTimeSeconds, this.state.totalLaps);
+      let lapTime = computeEffectiveLapTime(
+        car,
+        track.baseLapTimeSeconds,
+        this.state.totalLaps,
+        this.state.weather.trackWetness
+      );
 
-      // Small micro-consistency wobble
-      lapTime += (this.rng() - 0.5) * ((100 - driver.consistency) * 0.012);
+      // Safety Car & VSC speed neutralization
+      if (scStatus === 'VSC') {
+        lapTime *= 1.38;
+      } else if (scStatus === 'SC') {
+        // Leader slows strongly, trailing cars catch up smoothly to form a tight queue
+        const gapToLeaderLaps = leaderDist - car.totalDistance;
+        if (rank === 0) {
+          lapTime = track.baseLapTimeSeconds * 1.48;
+        } else if (gapToLeaderLaps > rank * 0.008) {
+          lapTime = track.baseLapTimeSeconds * 1.18;
+        } else {
+          lapTime = track.baseLapTimeSeconds * 1.48;
+        }
+      } else {
+        lapTime += (this.rng() - 0.5) * ((100 - driver.consistency) * 0.012);
+      }
 
-      // Slipstream / dirty air interaction with car directly ahead
       const carAhead = rank > 0 ? sorted[rank - 1] : null;
       const trackPt = sampleTrackPoint(track, car.lapProgress);
 
-      if (carAhead && carAhead.pitPhase === 'NONE' && !carAhead.finished) {
+      // No overtaking under VSC / SC!
+      if (scStatus !== 'NONE' && carAhead && carAhead.pitPhase === 'NONE' && !carAhead.finished) {
+        const distGapLaps = carAhead.totalDistance - car.totalDistance;
+        if (distGapLaps < 0.007) {
+          lapTime = Math.max(lapTime, track.baseLapTimeSeconds * 1.5);
+        }
+        car.lateralOffset += (0 - car.lateralOffset) * Math.min(1, dt * 2);
+      } else if (carAhead && carAhead.pitPhase === 'NONE' && !carAhead.finished) {
         const distGapLaps = carAhead.totalDistance - car.totalDistance;
         const timeGapSec = distGapLaps * track.baseLapTimeSeconds;
 
         if (timeGapSec > 0 && timeGapSec < 1.1) {
-          if (trackPt.isDrsZone) {
-            // DRS & slipstream boost on straights
+          if (trackPt.isDrsZone && this.state.weather.trackWetness < 25) {
             const overtakeSkill = (driver.overtaking - 80) * 0.025;
             lapTime -= 0.75 + Math.max(0, overtakeSkill);
-            car.lateralOffset += (carAhead.lateralOffset > 0 ? -0.55 - car.lateralOffset : 0.55 - car.lateralOffset) * Math.min(1, dt * 3);
+            car.lateralOffset +=
+              (carAhead.lateralOffset > 0 ? -0.55 - car.lateralOffset : 0.55 - car.lateralOffset) *
+              Math.min(1, dt * 3);
           } else if (timeGapSec < 0.45) {
-            // Dirty air slows trailing car in corners unless significantly faster
-            const aheadLapTime = computeEffectiveLapTime(carAhead, track.baseLapTimeSeconds, this.state.totalLaps);
+            const aheadLapTime = computeEffectiveLapTime(
+              carAhead,
+              track.baseLapTimeSeconds,
+              this.state.totalLaps,
+              this.state.weather.trackWetness
+            );
             if (aheadLapTime - lapTime < 1.1) {
               lapTime = Math.max(lapTime, aheadLapTime + 0.15);
             }
           }
         } else {
-          // Drift back toward racing line
           car.lateralOffset += (0 - car.lateralOffset) * Math.min(1, dt * 1.5);
         }
       } else {
         car.lateralOffset += (0 - car.lateralOffset) * Math.min(1, dt * 1.5);
       }
 
-      // Advance progress (modulated gently by corner speedFactor so cars visibly slow in corners & rocket on straights)
       const visualSpeedMod = 0.78 + trackPt.speedFactor * 0.28;
       const progressDelta = (dt / lapTime) * visualSpeedMod;
       const prevProgress = car.lapProgress;
       car.lapProgress += progressDelta;
       car.totalDistance += progressDelta;
 
-      // Speed telemetry in km/h
-      car.speedKmh = Math.round(135 + trackPt.speedFactor * 195 + (car.ersMode === 'OVERTAKE' ? 14 : 0));
+      const scSpeedFactor = scStatus === 'SC' ? 0.62 : scStatus === 'VSC' ? 0.72 : 1.0;
+      car.speedKmh = Math.round(
+        (135 + trackPt.speedFactor * 195 + (car.ersMode === 'OVERTAKE' ? 14 : 0)) * scSpeedFactor
+      );
 
-      // Tire wear
+      // Tire wear (reduced under SC/VSC, higher if wet tire on dry track)
       const teamWearFactor = 1.12 - (team.tireWearRating / 100) * 0.24;
       const driverWearFactor = 1.12 - (driver.tireManagement / 100) * 0.24;
-      const paceWearMult = PACE_MODIFIERS[car.paceMode].wearMult;
-      const wearDelta = tireSpec.baseWearPerLap * progressDelta * teamWearFactor * driverWearFactor * paceWearMult;
+      const paceWearMult = scStatus !== 'NONE' ? 0.45 : PACE_MODIFIERS[car.paceMode].wearMult;
+      const dryWetOverheat = tireSpec.isWet && this.state.weather.trackWetness < 12 ? 1.85 : 1.0;
+      const wearDelta =
+        tireSpec.baseWearPerLap *
+        track.tireWearMultiplier *
+        progressDelta *
+        teamWearFactor *
+        driverWearFactor *
+        paceWearMult *
+        dryWetOverheat;
       car.tireLife = Math.max(0, car.tireLife - wearDelta);
 
-      // Tire cliff warning for player's drivers
-      if (
-        car.teamId === this.state.playerTeamId &&
-        !car.lastCliffWarned &&
-        car.tireLife <= tireSpec.cliffThreshold
-      ) {
-        car.lastCliffWarned = true;
-        this.pushEvent({
-          raceTime: this.state.raceTime,
-          lap: car.lap,
-          type: 'TIRE_CLIFF',
-          driverId: car.driverId,
-          teamId: car.teamId,
-          message: `⚠️ ${driver.code}: „Meine ${tireSpec.label}-Reifen bauen stark ab! Boxenstopp einplanen!“`,
-        });
+      // Player radio warnings: Tire cliff & wrong tire for weather
+      if (car.teamId === this.state.playerTeamId) {
+        if (!car.lastCliffWarned && car.tireLife <= tireSpec.cliffThreshold) {
+          car.lastCliffWarned = true;
+          this.pushEvent({
+            raceTime: this.state.raceTime,
+            lap: car.lap,
+            type: 'TIRE_CLIFF',
+            driverId: car.driverId,
+            teamId: car.teamId,
+            message: `⚠️ ${driver.code}: „Meine ${tireSpec.label}-Reifen bauen stark ab!“`,
+          });
+        }
+        const weatherPen = computeWeatherTirePenalty(car.compound, this.state.weather.trackWetness);
+        if (!car.lastWrongTireWarned && weatherPen >= 2.8) {
+          car.lastWrongTireWarned = true;
+          const suggestion =
+            this.state.weather.trackWetness >= 65
+              ? 'Full Wets'
+              : this.state.weather.trackWetness >= 20
+                ? 'Intermediates'
+                : 'Slicks';
+          this.pushEvent({
+            raceTime: this.state.raceTime,
+            lap: car.lap,
+            type: 'WEATHER',
+            driverId: car.driverId,
+            teamId: car.teamId,
+            message: `🌧️ ${driver.code}: „Falsche Reifen für diese Bedingungen! Wir brauchen ${suggestion}!“`,
+          });
+        } else if (weatherPen < 1.2) {
+          car.lastWrongTireWarned = false;
+        }
       }
 
-      // Check pitlane entry trigger
+      // Pitlane entry trigger
       if (
         car.pitRequested &&
         car.lap < this.state.totalLaps &&
@@ -400,19 +681,16 @@ export class RaceSimulation {
         car.lateralOffset = -0.8;
       }
 
-      // Check lap completion (crossing 1.0 -> 0.0)
       if (car.lapProgress >= 1.0) {
         car.lapProgress -= 1.0;
         if (car.totalDistance >= 0.5) {
-          this.handleLapComplete(car);
+          this.handleLapComplete(car, track);
         }
       }
     }
 
-    // Recompute standings, gaps, and detect overtakes (with 1s overtake hysteresis)
     this.updateStandings(prevPos, track.baseLapTimeSeconds, dt);
 
-    // Check if all cars finished
     if (this.state.cars.every((c) => c.finished)) {
       this.state.status = 'FINISHED';
     }
@@ -422,10 +700,7 @@ export class RaceSimulation {
     const team = getTeamById(car.teamId);
     const driver = getDriverById(car.driverId);
 
-    // Total pitlane arc in lap progress: from pitEntryProgress (0.89) across 1.0 to pitExitProgress (0.09) = 0.20 of a lap
     const pitArcLaps = 1 - track.pitEntryProgress + track.pitExitProgress;
-    // Normal time to cover that arc on track is ~pitArcLaps * baseLapTime (~15.6s).
-    // With pitLaneLossSeconds (18.2s), transit takes ~33.8s total.
     const transitTime = pitArcLaps * track.baseLapTimeSeconds + track.pitLaneLossSeconds;
     const pitProgressSpeed = pitArcLaps / transitTime;
 
@@ -437,7 +712,6 @@ export class RaceSimulation {
 
       if (car.lapProgress >= 0.985) {
         car.pitPhase = 'IN_BOX';
-        // Check double-stack delay: is teammate already IN_BOX?
         const teammateInBox = this.state.cars.some(
           (other) => other.teamId === car.teamId && other.driverId !== car.driverId && other.pitPhase === 'IN_BOX'
         );
@@ -452,6 +726,7 @@ export class RaceSimulation {
         car.tireLife = 100;
         car.tireAgeLaps = 0;
         car.lastCliffWarned = false;
+        car.lastWrongTireWarned = false;
         car.pitStopsCompleted += 1;
         car.pitPhase = 'EXITING';
         if (car.teamId === this.state.playerTeamId || car.position <= 6) {
@@ -461,7 +736,7 @@ export class RaceSimulation {
             type: 'PIT_OUT',
             driverId: car.driverId,
             teamId: car.teamId,
-            message: `🔧 ${driver.code} verlässt die Box auf frischen ${TIRE_SPECS[car.compound].label}-Reifen!`,
+            message: `🔧 ${driver.code} verlässt die Box auf ${TIRE_SPECS[car.compound].label}!`,
           });
         }
       }
@@ -474,7 +749,7 @@ export class RaceSimulation {
 
       if (car.lapProgress >= 1.0) {
         car.lapProgress -= 1.0;
-        this.handleLapComplete(car);
+        this.handleLapComplete(car, track);
       }
 
       if (prevProg < track.pitExitProgress && car.lapProgress >= track.pitExitProgress && car.lapProgress < 0.5) {
@@ -484,10 +759,9 @@ export class RaceSimulation {
     }
   }
 
-  private handleLapComplete(car: CarState): void {
+  private handleLapComplete(car: CarState, track: ReturnType<typeof getTrackById>): void {
     const driver = getDriverById(car.driverId);
 
-    // Record lap time if it was a real racing lap (not lap 0 grid roll)
     if (car.currentLapTime > 40) {
       car.lastLapTime = car.currentLapTime;
       if (car.bestLapTime === null || car.currentLapTime < car.bestLapTime) {
@@ -495,6 +769,7 @@ export class RaceSimulation {
       }
       if (
         car.lap >= 2 &&
+        this.state.safetyCar.status === 'NONE' &&
         (this.state.fastestLapTime === null || car.currentLapTime < this.state.fastestLapTime)
       ) {
         this.state.fastestLapTime = car.currentLapTime;
@@ -530,6 +805,7 @@ export class RaceSimulation {
       car.lap += 1;
       if (car.lap > this.state.currentLeaderLap) {
         this.state.currentLeaderLap = car.lap;
+        this.checkSafetyCarOnNewLap(car.lap, track);
       }
     }
   }
@@ -537,24 +813,31 @@ export class RaceSimulation {
   private runAiStrategy(car: CarState): void {
     const lapsLeft = this.state.totalLaps - car.lap;
     const tireSpec = TIRE_SPECS[car.compound];
+    const wetness = this.state.weather.trackWetness;
 
-    // Decide pit stop if tires are nearing cliff and enough laps remain
-    if (!car.pitRequested && car.pitPhase === 'NONE' && lapsLeft >= 3) {
-      const pitThreshold = tireSpec.cliffThreshold + 6;
-      if (car.tireLife <= pitThreshold) {
+    const pickOptimalCompound = (): TireCompound => {
+      if (wetness >= 66) return 'WET';
+      if (wetness >= 22) return 'INTER';
+      if (lapsLeft <= 8) return 'SOFT';
+      if (lapsLeft <= 15) return 'MEDIUM';
+      return 'HARD';
+    };
+
+    if (!car.pitRequested && car.pitPhase === 'NONE' && lapsLeft >= 2) {
+      const weatherPenalty = computeWeatherTirePenalty(car.compound, wetness);
+      const cheapScPit = this.state.safetyCar.status !== 'NONE' && car.tireLife < 58 && lapsLeft >= 4;
+      const wearThreshold = tireSpec.cliffThreshold + 6;
+
+      if (weatherPenalty >= 2.6 || car.tireLife <= wearThreshold || cheapScPit) {
         car.pitRequested = true;
-        if (lapsLeft <= 8) {
-          car.nextPitCompound = 'SOFT';
-        } else if (lapsLeft <= 15) {
-          car.nextPitCompound = 'MEDIUM';
-        } else {
-          car.nextPitCompound = 'HARD';
-        }
+        car.nextPitCompound = pickOptimalCompound();
       }
     }
 
-    // Dynamic pace & ERS for AI
-    if (car.pitRequested) {
+    if (this.state.safetyCar.status !== 'NONE') {
+      car.paceMode = 'CONSERVE';
+      car.ersMode = 'HARVEST';
+    } else if (car.pitRequested) {
       car.paceMode = 'PUSH';
       car.ersMode = car.ersBattery > 20 ? 'OVERTAKE' : 'BALANCED';
     } else if (car.tireLife < tireSpec.cliffThreshold + 10) {
@@ -575,8 +858,6 @@ export class RaceSimulation {
       carById.set(car.driverId, car);
     }
 
-    // Stabilized ordering: a car only overtakes in the standings once it has stayed ahead
-    // for >= 1.0s (or pulled >= 0.45s clear, e.g. pit stop), preventing rapid flickering.
     const order = [...this.displayOrder];
     const OVERTAKE_HOLD_SECONDS = 1.0;
     const CLEAR_GAP_SECONDS = 0.45;
@@ -608,7 +889,6 @@ export class RaceSimulation {
 
         if (bIsAhead) {
           const prevHeld = this.overtakeHoldTimers.get(key) ?? 0;
-          // Only accumulate hold time on the first pass of this tick
           const held = pass === 0 ? prevHeld + dt : prevHeld;
           if (immediateSwap || held >= OVERTAKE_HOLD_SECONDS) {
             order[i] = b.driverId;
@@ -650,7 +930,6 @@ export class RaceSimulation {
         }
       }
 
-      // Log notable overtakes (player cars or top 6) when not in pits
       if (
         newPos < oldPos &&
         car.pitPhase === 'NONE' &&
@@ -678,10 +957,6 @@ export class RaceSimulation {
   }
 }
 
-/**
- * Signature feature: Predicts exact rejoin position, track ghost location,
- * traffic window, double-stack risk, and undercut potential!
- */
 export function predictPitRejoin(
   state: RaceState,
   driverId: string,
@@ -693,7 +968,6 @@ export function predictPitRejoin(
   const team = getTeamById(car.teamId);
   const track = getTrackById(state.trackId);
 
-  // Double-stack check with teammate
   const teammate = state.cars.find((c) => c.teamId === car.teamId && c.driverId !== car.driverId);
   let doubleStackWarning = false;
   let doubleStackExtraLoss = 0;
@@ -705,15 +979,17 @@ export function predictPitRejoin(
     }
   }
 
+  // Cheap pit window under VSC / Safety Car!
+  const scMult = state.safetyCar.status === 'SC' ? 0.56 : state.safetyCar.status === 'VSC' ? 0.66 : 1.0;
+  const isCheapPitWindow = state.safetyCar.status !== 'NONE';
   const totalPitLossSeconds = Number(
-    (track.pitLaneLossSeconds + team.pitStopBaseSeconds + doubleStackExtraLoss).toFixed(1)
+    ((track.pitLaneLossSeconds + team.pitStopBaseSeconds) * scMult + doubleStackExtraLoss).toFixed(1)
   );
   const pitLossLaps = totalPitLossSeconds / track.baseLapTimeSeconds;
 
   const projectedDistance = car.totalDistance - pitLossLaps;
   const rejoinTrackProgress = ((car.lapProgress - pitLossLaps) % 1 + 1) % 1;
 
-  // Compare against all other cars
   const others = state.cars
     .filter((c) => c.driverId !== driverId)
     .sort((a, b) => b.totalDistance - a.totalDistance);
@@ -748,10 +1024,11 @@ export function predictPitRejoin(
     trafficLabel = `Knapp hinter ${aheadDriver.code} (+${gapToAheadAtRejoin}s)`;
   }
 
-  // Undercut calculation against the car directly ahead on track right now
   const directAhead = state.cars.find((c) => c.position === car.position - 1) ?? null;
   let undercutLevel: 'STRONG' | 'POSSIBLE' | 'NONE' = 'NONE';
-  let undercutSummary = 'Kein direktes Undercut-Ziel voraus.';
+  let undercutSummary = isCheapPitWindow
+    ? `🟡 Günstiges ${state.safetyCar.status}-Boxenfenster! Du sparst ~${Math.round((1 - scMult) * 20)}s!`
+    : 'Kein direktes Undercut-Ziel voraus.';
 
   if (directAhead && !directAhead.pitRequested && directAhead.pitPhase === 'NONE') {
     const aheadDriver = getDriverById(directAhead.driverId);
@@ -761,16 +1038,29 @@ export function predictPitRejoin(
       tireLife: 100,
       paceMode: 'PUSH',
     };
-    const projectedFreshPace = computeEffectiveLapTime(freshCarSim, track.baseLapTimeSeconds, state.totalLaps);
-    const rivalCurrentPace = computeEffectiveLapTime(directAhead, track.baseLapTimeSeconds, state.totalLaps);
+    const projectedFreshPace = computeEffectiveLapTime(
+      freshCarSim,
+      track.baseLapTimeSeconds,
+      state.totalLaps,
+      state.weather.trackWetness
+    );
+    const rivalCurrentPace = computeEffectiveLapTime(
+      directAhead,
+      track.baseLapTimeSeconds,
+      state.totalLaps,
+      state.weather.trackWetness
+    );
     const paceGainPerLap = rivalCurrentPace - projectedFreshPace;
 
-    if (inTraffic) {
+    if (isCheapPitWindow) {
+      undercutLevel = 'STRONG';
+      undercutSummary = `🟡 ${state.safetyCar.status}-Fenster nutzen! Günstiger Stopp mit ${TIRE_SPECS[nextCompound].label}!`;
+    } else if (inTraffic) {
       undercutLevel = 'NONE';
       undercutSummary = `Undercut gegen ${aheadDriver.code} riskant: Verkehr bei Ausfahrt!`;
     } else if (car.intervalToAhead <= 2.6 && paceGainPerLap >= 1.2) {
       undercutLevel = 'STRONG';
-      undercutSummary = `Starker Undercut vs. ${aheadDriver.code}! (~+${paceGainPerLap.toFixed(1)}s/Runde in freier Fahrt)`;
+      undercutSummary = `Starker Undercut vs. ${aheadDriver.code}! (~+${paceGainPerLap.toFixed(1)}s/Runde)`;
     } else if (car.intervalToAhead <= 4.2 && paceGainPerLap >= 0.7) {
       undercutLevel = 'POSSIBLE';
       undercutSummary = `Undercut vs. ${aheadDriver.code} möglich (~+${paceGainPerLap.toFixed(1)}s/Runde)`;
@@ -784,6 +1074,7 @@ export function predictPitRejoin(
     driverId,
     nextCompound,
     totalPitLossSeconds,
+    isCheapPitWindow,
     projectedPosition,
     currentPosition: car.position,
     positionsLost: Math.max(0, projectedPosition - car.position),

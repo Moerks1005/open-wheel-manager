@@ -192,7 +192,8 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
               const tireSpec = TIRE_SPECS[car.compound];
               const tireInfo = getTirePerformanceInfo(car, raceState);
               const isCliff = tireInfo.isInCliff;
-              const lossColors = getLossColors(tireInfo.wearLossSeconds, isCliff);
+              const combinedTireLoss = tireInfo.wearLossSeconds + tireInfo.weatherMismatchSeconds;
+              const lossColors = getLossColors(combinedTireLoss, isCliff || tireInfo.isWrongTireForWeather);
               const livePred =
                 car.pitPhase === 'NONE' && !car.finished
                   ? predictPitRejoin(
@@ -252,9 +253,10 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
                     <span
                       className="loss-pill mono"
                       style={{ background: lossColors.bg, color: lossColors.fg }}
-                      title="Aktueller Zeitverlust pro Runde durch Reifenverschleiß (vs. frische Reifen)"
+                      title="Aktueller Zeitverlust pro Runde durch Reifenverschleiß & Wetter"
                     >
-                      🛞 {isCliff ? '⚠️ ' : ''}+{tireInfo.wearLossSeconds.toFixed(1)}s/Rd.
+                      {tireInfo.isWrongTireForWeather ? '🌧️ ' : '🛞 '}
+                      {isCliff && !tireInfo.isWrongTireForWeather ? '⚠️ ' : ''}+{combinedTireLoss.toFixed(1)}s/Rd.
                     </span>
                   </div>
 
@@ -604,7 +606,11 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
       {modalCar && modalPrediction && (
         <PitPlannerModal
           car={modalCar}
-          tireLossSeconds={getTirePerformanceInfo(modalCar, raceState).wearLossSeconds}
+          tireLossSeconds={
+            getTirePerformanceInfo(modalCar, raceState).wearLossSeconds +
+            getTirePerformanceInfo(modalCar, raceState).weatherMismatchSeconds
+          }
+          trackWetness={raceState.weather.trackWetness}
           selectedCompound={modalCompound}
           onSelectCompound={(comp) =>
             setPreviewCompounds((prev) => ({ ...prev, [modalCar.driverId]: comp }))

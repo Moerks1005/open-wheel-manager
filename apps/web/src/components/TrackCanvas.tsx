@@ -5,6 +5,7 @@ import {
   getTrackById,
   samplePitPoint,
   sampleTrackPoint,
+  WEATHER_LABELS,
   type PitRejoinPrediction,
   type RaceState,
 } from '@owm/sim-core';
@@ -37,11 +38,13 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
     ctx.scale(dpr, dpr);
 
     const track = getTrackById(raceState.trackId);
+    const wetness = raceState.weather.trackWetness;
+    const isRaining = raceState.weather.current !== 'DRY';
 
-    // 1. Comic grass background with subtle mowed diagonal stripes
-    ctx.fillStyle = '#79C95A';
+    // 1. Comic grass background (slightly cooler/darker when wet!)
+    ctx.fillStyle = wetness > 35 ? '#5BA84E' : '#79C95A';
     ctx.fillRect(0, 0, WIDTH, HEIGHT);
-    ctx.fillStyle = '#6EBF4E';
+    ctx.fillStyle = wetness > 35 ? '#529C46' : '#6EBF4E';
     for (let i = -HEIGHT; i < WIDTH + HEIGHT; i += 44) {
       ctx.beginPath();
       ctx.moveTo(i, 0);
@@ -52,7 +55,7 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
       ctx.fill();
     }
 
-    // 2. Comic Decorations (trees, grandstands, tents, flags)
+    // 2. Comic Decorations
     for (const dec of track.decorations) {
       if (dec.type === 'tree') {
         ctx.fillStyle = 'rgba(20,22,31,0.18)';
@@ -78,7 +81,6 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
         ctx.lineWidth = 3;
         ctx.fillRect(dec.x - 52, dec.y - 16, 104, 30);
         ctx.strokeRect(dec.x - 52, dec.y - 16, 104, 30);
-        // Colorful comic roof stripe
         ctx.fillStyle = '#EF4444';
         ctx.fillRect(dec.x - 52, dec.y - 16, 104, 10);
         ctx.strokeRect(dec.x - 52, dec.y - 16, 104, 10);
@@ -112,7 +114,7 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
       ctx.closePath();
     };
 
-    // 3. Pitlane asphalt (under main track edges)
+    // 3. Pitlane asphalt
     const pitSamples = 40;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -129,7 +131,6 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
     ctx.lineWidth = 15;
     ctx.stroke();
 
-    // Pitlane dashed center line
     ctx.save();
     ctx.setLineDash([7, 7]);
     ctx.strokeStyle = '#FACC15';
@@ -137,13 +138,12 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
     ctx.stroke();
     ctx.restore();
 
-    // 4. Track gravel/runoff border + Comic Kerbs + Dark Ink Outline + Asphalt
+    // 4. Runoff + Comic Kerbs + Asphalt (darkens with wetness!)
     traceTrackPath();
     ctx.strokeStyle = '#E5D3B3';
     ctx.lineWidth = 48;
     ctx.stroke();
 
-    // Red/White comic kerbs
     traceTrackPath();
     ctx.strokeStyle = '#FFFFFF';
     ctx.lineWidth = 40;
@@ -155,23 +155,21 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
     ctx.stroke();
     ctx.restore();
 
-    // Bold dark comic outline around asphalt
     traceTrackPath();
     ctx.strokeStyle = INK;
     ctx.lineWidth = 34;
     ctx.stroke();
 
-    // Asphalt surface
+    // Asphalt turns glossy dark blue-slate when wet
     traceTrackPath();
-    ctx.strokeStyle = '#3B4252';
+    ctx.strokeStyle = wetness > 55 ? '#1E293B' : wetness > 20 ? '#2C3748' : '#3B4252';
     ctx.lineWidth = 28;
     ctx.stroke();
 
-    // Subtle racing line dash
     ctx.save();
     traceTrackPath();
     ctx.setLineDash([10, 14]);
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.strokeStyle = wetness > 30 ? 'rgba(147,197,253,0.38)' : 'rgba(255,255,255,0.22)';
     ctx.lineWidth = 2;
     ctx.stroke();
     ctx.restore();
@@ -201,13 +199,30 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
     ctx.strokeText('BOXENGASSE', 475, 412);
     ctx.fillText('BOXENGASSE', 475, 412);
 
-    // 6. Projected Rejoin Ghost Marker (Signature Undercut Feature!)
+    // 6. Physical Comic Safety Car on track when SC is active
+    if (raceState.safetyCar.status === 'SC') {
+      const scPt = sampleTrackPoint(track, raceState.safetyCar.scProgress);
+      ctx.beginPath();
+      ctx.arc(scPt.x, scPt.y, 12, 0, Math.PI * 2);
+      ctx.fillStyle = '#FACC15';
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      ctx.font = '900 10px Rubik, sans-serif';
+      ctx.fillStyle = INK;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('SC', scPt.x, scPt.y + 0.5);
+    }
+
+    // 7. Projected Rejoin Ghost Marker
     if (activePrediction) {
       const ghostPt = sampleTrackPoint(track, activePrediction.rejoinTrackProgress);
       const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 180);
       const ghostColor = activePrediction.inTraffic ? '#F97316' : '#22C55E';
 
-      // Pulsing target ring
       ctx.save();
       ctx.beginPath();
       ctx.arc(ghostPt.x, ghostPt.y, 17 + pulse * 6, 0, Math.PI * 2);
@@ -219,7 +234,6 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
       ctx.stroke();
       ctx.restore();
 
-      // Ghost inner dot
       ctx.beginPath();
       ctx.arc(ghostPt.x, ghostPt.y, 9, 0, Math.PI * 2);
       ctx.fillStyle = ghostColor;
@@ -228,7 +242,6 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
       ctx.lineWidth = 2.5;
       ctx.stroke();
 
-      // Speech-bubble callout
       const label = `REJOIN P${activePrediction.projectedPosition}`;
       ctx.font = '900 12px Rubik, sans-serif';
       const tw = ctx.measureText(label).width + 16;
@@ -249,7 +262,7 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
       ctx.fillText(label, bx + tw / 2, by + 11.5);
     }
 
-    // 7. Draw all 20 cars (AI first, then Player cars on top so they're always crystal clear!)
+    // 8. Draw all 20 cars
     const drawOrder = [...raceState.cars].sort((a, b) => {
       const aPlayer = a.teamId === raceState.playerTeamId ? 1 : 0;
       const bPlayer = b.teamId === raceState.playerTeamId ? 1 : 0;
@@ -265,7 +278,6 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
       let cy: number;
 
       if (car.pitPhase !== 'NONE') {
-        // Map pit progress to pitlane spline
         let pitT = 0.5;
         if (car.pitPhase === 'ENTERING') {
           pitT = Math.min(0.5, Math.max(0, (car.lapProgress - track.pitEntryProgress) / (0.985 - track.pitEntryProgress)) * 0.5);
@@ -287,13 +299,11 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
 
       const radius = isPlayer ? 11.5 : 8.5;
 
-      // Hard comic shadow under car token
       ctx.beginPath();
       ctx.arc(cx + 2, cy + 2.5, radius, 0, Math.PI * 2);
       ctx.fillStyle = INK;
       ctx.fill();
 
-      // Car dot with team primary & crisp outline
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
       ctx.fillStyle = team.primaryColor;
@@ -303,7 +313,6 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
       ctx.stroke();
 
       if (isPlayer) {
-        // Outer ink ring around white highlight
         ctx.beginPath();
         ctx.arc(cx, cy, radius + 1.5, 0, Math.PI * 2);
         ctx.strokeStyle = INK;
@@ -311,13 +320,11 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
         ctx.stroke();
       }
 
-      // Inner secondary color dot
       ctx.beginPath();
       ctx.arc(cx, cy, radius * 0.36, 0, Math.PI * 2);
       ctx.fillStyle = team.secondaryColor;
       ctx.fill();
 
-      // Floating comic code pill for player drivers (and race leader)
       if (isPlayer || car.position === 1) {
         const tag = `${driver.code}`;
         ctx.font = isPlayer ? '900 11px Rubik, sans-serif' : '800 10px Rubik, sans-serif';
@@ -340,15 +347,55 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
       }
     }
 
+    // 9. Comic Rain Streaks Overlay when raining!
+    if (isRaining) {
+      const dropCount = raceState.weather.current === 'HEAVY_RAIN' ? 75 : raceState.weather.current === 'RAIN' ? 45 : 22;
+      const tAnim = (Date.now() / 16) % 60;
+      ctx.strokeStyle = 'rgba(219, 234, 254, 0.72)';
+      ctx.lineWidth = 2.2;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < dropCount; i++) {
+        const rx = ((i * 137 + tAnim * 9) % (WIDTH + 80)) - 40;
+        const ry = ((i * 89 + tAnim * 14) % (HEIGHT + 60)) - 30;
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx - 9, ry + 18);
+        ctx.stroke();
+      }
+    }
+
     ctx.restore();
   }, [raceState, activePrediction]);
+
+  const track = getTrackById(raceState.trackId);
+  const wInfo = WEATHER_LABELS[raceState.weather.current];
+  const forecast = raceState.weather.forecast;
 
   return (
     <div className="track-frame">
       <canvas ref={canvasRef} className="track-canvas" />
       <div className="track-overlay-pill">
-        🏁 {getTrackById(raceState.trackId).name}
+        {track.flag} {track.name}
       </div>
+
+      {/* Weather Radar Pill */}
+      <div className="track-weather-pill">
+        {wInfo.icon} {Math.round(raceState.weather.trackWetness)}% Nässe
+        {forecast && (
+          <span style={{ marginLeft: 5, color: '#2563EB' }}>
+            → {WEATHER_LABELS[forecast.condition].icon} in ~{forecast.inLaps}R ({forecast.confidence}%)
+          </span>
+        )}
+      </div>
+
+      {/* Safety Car / VSC Banner */}
+      {raceState.safetyCar.status !== 'NONE' && (
+        <div className="track-sc-banner">
+          {raceState.safetyCar.status === 'SC' ? '🚗 SAFETY CAR' : '🟡 VIRTUAL SAFETY CAR'} ·{' '}
+          {raceState.safetyCar.reason} (Günstiges Boxenfenster!)
+        </div>
+      )}
+
       {activePrediction && (
         <div
           className="track-rejoin-banner"
@@ -358,9 +405,12 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
           }}
         >
           <span>
-            🎯 Rejoin {getDriverById(activePrediction.driverId).code}: <strong>P{activePrediction.projectedPosition}</strong> ({activePrediction.trafficLabel})
+            🎯 Rejoin {getDriverById(activePrediction.driverId).code}:{' '}
+            <strong>P{activePrediction.projectedPosition}</strong> ({activePrediction.trafficLabel})
           </span>
-          <span className="mono">-{activePrediction.totalPitLossSeconds}s</span>
+          <span className="mono">
+            {activePrediction.isCheapPitWindow ? '🟡 ' : ''}-{activePrediction.totalPitLossSeconds}s
+          </span>
         </div>
       )}
     </div>

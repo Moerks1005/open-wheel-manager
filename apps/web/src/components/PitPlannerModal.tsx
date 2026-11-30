@@ -12,6 +12,7 @@ import { ComicPortrait } from './ComicPortrait';
 interface PitPlannerModalProps {
   car: CarState;
   tireLossSeconds: number;
+  trackWetness: number;
   selectedCompound: TireCompound;
   onSelectCompound: (compound: TireCompound) => void;
   prediction: PitRejoinPrediction;
@@ -20,11 +21,12 @@ interface PitPlannerModalProps {
   onClose: () => void;
 }
 
-const COMPOUNDS: TireCompound[] = ['SOFT', 'MEDIUM', 'HARD'];
+const COMPOUNDS: TireCompound[] = ['SOFT', 'MEDIUM', 'HARD', 'INTER', 'WET'];
 
 export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
   car,
   tireLossSeconds,
+  trackWetness,
   selectedCompound,
   onSelectCompound,
   prediction,
@@ -34,6 +36,13 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
 }) => {
   const driver = getDriverById(car.driverId);
   const team = getTeamById(car.teamId);
+
+  const recommendedHint =
+    trackWetness >= 65
+      ? 'Empfohlen: 🔵 Full Wet (sehr nass)'
+      : trackWetness >= 20
+        ? 'Empfohlen: 🟢 Inter (feuchte Strecke)'
+        : 'Empfohlen: Slicks (trocken)';
 
   const undercutBg =
     prediction.undercutLevel === 'STRONG'
@@ -52,7 +61,7 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
               <div style={{ fontWeight: 900, fontSize: '1rem' }}>
                 Boxenstopp-Planer · {driver.code}
               </div>
-              <div style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--text-muted)' }}>
+              <div style={{ fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)' }}>
                 P{car.position} · {TIRE_SPECS[car.compound].label} {Math.round(car.tireLife)}% ·{' '}
                 <strong style={{ color: tireLossSeconds >= 1.5 ? '#DC2626' : '#14161F' }}>
                   +{tireLossSeconds.toFixed(1)}s/Rd. Verlust
@@ -65,10 +74,15 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
           </button>
         </div>
 
-        {/* Next Tire Compound Picker */}
+        {/* Next Tire Compound Picker (all 5 compounds!) */}
         <div>
-          <div className="section-label">Nächste Reifenmischung wählen</div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+            <span className="section-label" style={{ margin: 0 }}>Reifenmischung wählen</span>
+            <span style={{ fontSize: '0.67rem', fontWeight: 800, color: '#2563EB' }}>
+              {recommendedHint}
+            </span>
+          </div>
+          <div className="compound-grid-5">
             {COMPOUNDS.map((comp) => {
               const spec = TIRE_SPECS[comp];
               const isSelected = selectedCompound === comp;
@@ -79,7 +93,7 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
                   className="comic-card-sm"
                   onClick={() => onSelectCompound(comp)}
                   style={{
-                    padding: '9px 6px',
+                    padding: '8px 3px',
                     textAlign: 'center',
                     background: isSelected ? spec.color : '#FFFFFF',
                     color: isSelected ? spec.textColor : '#14161F',
@@ -87,9 +101,9 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
                     transform: isSelected ? 'translate(-1px, -1px)' : 'none',
                   }}
                 >
-                  <div style={{ fontWeight: 900, fontSize: '0.9rem' }}>{spec.label}</div>
-                  <div style={{ fontSize: '0.67rem', fontWeight: 800, opacity: 0.85, marginTop: 2 }}>
-                    {comp === 'SOFT' ? 'Schnell · ~9 Rd.' : comp === 'MEDIUM' ? 'Allround · ~14 Rd.' : 'Haltbar · ~22 Rd.'}
+                  <div style={{ fontWeight: 900, fontSize: '0.88rem' }}>{spec.shortLabel}</div>
+                  <div style={{ fontSize: '0.6rem', fontWeight: 800, opacity: 0.85, marginTop: 1 }}>
+                    {spec.label}
                   </div>
                 </button>
               );
@@ -99,7 +113,7 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
 
         {/* Live Rejoin & Undercut Forecast */}
         <div className="forecast-box">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
             <span style={{ fontWeight: 900, fontSize: '0.84rem' }}>🎯 Live-Rejoin-Vorhersage</span>
             <span
               className="comic-badge"
@@ -123,13 +137,17 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
                 Rejoin ({prediction.positionsLost === 0 ? '±0' : `-${prediction.positionsLost}`})
               </div>
             </div>
-            <div className="forecast-metric">
+            <div
+              className="forecast-metric"
+              style={{ background: prediction.isCheapPitWindow ? '#FEF08A' : 'var(--paper)' }}
+            >
               <div className="forecast-metric-val mono">-{prediction.totalPitLossSeconds}s</div>
-              <div className="forecast-metric-lbl">Zeitverlust</div>
+              <div className="forecast-metric-lbl">
+                {prediction.isCheapPitWindow ? 'SC-Rabatt!' : 'Zeitverlust'}
+              </div>
             </div>
           </div>
 
-          {/* Undercut Analysis Callout */}
           <div
             style={{
               padding: '8px 10px',
@@ -162,7 +180,6 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
           )}
         </div>
 
-        {/* Actions */}
         <div style={{ display: 'flex', gap: 8 }}>
           {car.pitRequested ? (
             <button
