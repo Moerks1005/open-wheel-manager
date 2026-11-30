@@ -1,0 +1,15 @@
+{
+  "name": "open-wheel-manager",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=@owm/web",
+    "build": "npm run build --workspace=@owm/sim-core && npm run build --workspace=@owm/web",
+    "build:singlefile": "npm run build --workspace=@owm/sim-core && npm run build:singlefile --workspace=@owm/web",
+    "preview": "npm run preview --workspace=@owm/web"
+  }
+}

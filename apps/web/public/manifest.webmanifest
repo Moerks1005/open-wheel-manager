@@ -1,0 +1,10 @@
+{
+  "name": "Open Wheel Manager",
+  "short_name": "OW Manager",
+  "description": "Mobile-First Comic Motorsport Management Simulation",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FBF8F1",
+  "theme_color": "#FF8000"
+}

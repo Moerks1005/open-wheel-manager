@@ -1,0 +1,184 @@
+import React from 'react';
+import {
+  getDriverById,
+  getTeamById,
+  TIRE_SPECS,
+  type CarState,
+  type PitRejoinPrediction,
+  type TireCompound,
+} from '@owm/sim-core';
+import { ComicPortrait } from './ComicPortrait';
+
+interface PitPlannerModalProps {
+  car: CarState;
+  selectedCompound: TireCompound;
+  onSelectCompound: (compound: TireCompound) => void;
+  prediction: PitRejoinPrediction;
+  onConfirmPit: () => void;
+  onCancelPit: () => void;
+  onClose: () => void;
+}
+
+const COMPOUNDS: TireCompound[] = ['SOFT', 'MEDIUM', 'HARD'];
+
+export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
+  car,
+  selectedCompound,
+  onSelectCompound,
+  prediction,
+  onConfirmPit,
+  onCancelPit,
+  onClose,
+}) => {
+  const driver = getDriverById(car.driverId);
+  const team = getTeamById(car.teamId);
+
+  const undercutBg =
+    prediction.undercutLevel === 'STRONG'
+      ? '#DCFCE7'
+      : prediction.undercutLevel === 'POSSIBLE'
+        ? '#FEF3C7'
+        : '#F1F5F9';
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <ComicPortrait driver={driver} team={team} size={46} />
+            <div>
+              <div style={{ fontWeight: 900, fontSize: '1rem' }}>
+                Boxenstopp-Planer · {driver.code}
+              </div>
+              <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)' }}>
+                Aktuell P{car.position} · Reifen {Math.round(car.tireLife)}% ({TIRE_SPECS[car.compound].label})
+              </div>
+            </div>
+          </div>
+          <button type="button" className="comic-btn comic-btn-secondary" onClick={onClose} aria-label="Schließen">
+            ✕
+          </button>
+        </div>
+
+        {/* Next Tire Compound Picker */}
+        <div>
+          <div className="section-label">Nächste Reifenmischung wählen</div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+            {COMPOUNDS.map((comp) => {
+              const spec = TIRE_SPECS[comp];
+              const isSelected = selectedCompound === comp;
+              return (
+                <button
+                  key={comp}
+                  type="button"
+                  className="comic-card-sm"
+                  onClick={() => onSelectCompound(comp)}
+                  style={{
+                    padding: '9px 6px',
+                    textAlign: 'center',
+                    background: isSelected ? spec.color : '#FFFFFF',
+                    color: isSelected ? spec.textColor : '#14161F',
+                    borderWidth: isSelected ? 3 : 2,
+                    transform: isSelected ? 'translate(-1px, -1px)' : 'none',
+                  }}
+                >
+                  <div style={{ fontWeight: 900, fontSize: '0.9rem' }}>{spec.label}</div>
+                  <div style={{ fontSize: '0.67rem', fontWeight: 800, opacity: 0.85, marginTop: 2 }}>
+                    {comp === 'SOFT' ? 'Schnell · ~9 Rd.' : comp === 'MEDIUM' ? 'Allround · ~14 Rd.' : 'Haltbar · ~22 Rd.'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Live Rejoin & Undercut Forecast */}
+        <div className="forecast-box">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontWeight: 900, fontSize: '0.84rem' }}>🎯 Live-Rejoin-Vorhersage</span>
+            <span
+              className="comic-badge"
+              style={{
+                background: prediction.inTraffic ? '#FFEDD5' : '#DCFCE7',
+                color: '#14161F',
+              }}
+            >
+              {prediction.trafficLabel}
+            </span>
+          </div>
+
+          <div className="forecast-grid">
+            <div className="forecast-metric">
+              <div className="forecast-metric-val mono">P{prediction.currentPosition}</div>
+              <div className="forecast-metric-lbl">Aktuell</div>
+            </div>
+            <div className="forecast-metric" style={{ background: prediction.inTraffic ? '#FFEDD5' : '#DCFCE7' }}>
+              <div className="forecast-metric-val mono">P{prediction.projectedPosition}</div>
+              <div className="forecast-metric-lbl">
+                Rejoin ({prediction.positionsLost === 0 ? '±0' : `-${prediction.positionsLost}`})
+              </div>
+            </div>
+            <div className="forecast-metric">
+              <div className="forecast-metric-val mono">-{prediction.totalPitLossSeconds}s</div>
+              <div className="forecast-metric-lbl">Zeitverlust</div>
+            </div>
+          </div>
+
+          {/* Undercut Analysis Callout */}
+          <div
+            style={{
+              padding: '8px 10px',
+              background: undercutBg,
+              border: '2px solid #14161F',
+              borderRadius: '8px',
+              fontSize: '0.78rem',
+              fontWeight: 800,
+            }}
+          >
+            {prediction.undercutLevel === 'STRONG' && '🔥 '}
+            {prediction.undercutLevel === 'POSSIBLE' && '⚡ '}
+            {prediction.undercutSummary}
+          </div>
+
+          {prediction.doubleStackWarning && (
+            <div
+              style={{
+                padding: '7px 10px',
+                background: '#FEE2E2',
+                border: '2px solid #14161F',
+                borderRadius: '8px',
+                fontSize: '0.75rem',
+                fontWeight: 800,
+                color: '#991B1B',
+              }}
+            >
+              ⚠️ Double-Stack-Warnung! Teamkollege stoppt gleichzeitig (+{prediction.doubleStackExtraLoss}s Wartezeit in der Box).
+            </div>
+          )}
+        </div>
+
+        {/* Actions */}
+        <div style={{ display: 'flex', gap: 8 }}>
+          {car.pitRequested ? (
+            <button
+              type="button"
+              className="comic-btn comic-btn-secondary comic-btn-lg"
+              style={{ background: '#FEE2E2' }}
+              onClick={onCancelPit}
+            >
+              ✖ Stopp abbrechen
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="comic-btn comic-btn-primary comic-btn-lg"
+              onClick={onConfirmPit}
+            >
+              🔧 Boxenstopp ({TIRE_SPECS[selectedCompound].label}) anfordern!
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
