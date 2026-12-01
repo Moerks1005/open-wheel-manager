@@ -33,10 +33,10 @@ function createRng(seed: number): () => number {
 }
 
 const PACE_MODIFIERS: Record<PaceMode, { lapDelta: number; wearMult: number; targetTempC: number }> = {
-  CONSERVE: { lapDelta: 0.72, wearMult: 0.72, targetTempC: 83 },
-  NORMAL: { lapDelta: 0.0, wearMult: 1.0, targetTempC: 95 },
-  PUSH: { lapDelta: -0.52, wearMult: 1.32, targetTempC: 111 },
-  ATTACK: { lapDelta: -0.88, wearMult: 1.72, targetTempC: 124 },
+  CONSERVE: { lapDelta: 0.72, wearMult: 0.72, targetTempC: 84 },
+  NORMAL: { lapDelta: 0.0, wearMult: 1.0, targetTempC: 94 },
+  PUSH: { lapDelta: -0.52, wearMult: 1.32, targetTempC: 104 },
+  ATTACK: { lapDelta: -0.92, wearMult: 1.68, targetTempC: 115 },
 };
 
 const ERS_MODIFIERS: Record<ErsMode, { lapDelta: number; batteryPerSec: number }> = {
@@ -69,10 +69,10 @@ function computeTireWearPenalty(compound: TireCompound, tireLife: number): numbe
 export function computeTireTempPenalty(tireTempC: number): number {
   if (tireTempC > 108) {
     const excess = tireTempC - 108;
-    return excess * 0.11 + (excess * excess) * 0.008;
+    return excess * 0.075 + (excess * excess) * 0.0045;
   }
   if (tireTempC < 78) {
-    return (78 - tireTempC) * 0.045;
+    return (78 - tireTempC) * 0.04;
   }
   return 0;
 }
@@ -256,6 +256,7 @@ export class RaceSimulation {
         tireTempC: 91,
         tireAgeLaps: 0,
         compoundsUsed: [startCompound],
+        stints: [{ compound: startCompound, startLap: 1, endLap: 1, laps: 0 }],
         compoundRulePenaltyApplied: false,
         aiArchetype,
         ersBattery: 92,
@@ -266,6 +267,9 @@ export class RaceSimulation {
         nextPitCompound: startCompound === 'SOFT' ? 'MEDIUM' : startCompound === 'INTER' ? 'INTER' : 'HARD',
         pitPhase: 'NONE',
         pitBoxTimer: 0,
+        currentPitDurationSeconds: 0,
+        currentPitMistake: false,
+        currentPitLaneJitterSeconds: 0,
         pitStopsCompleted: 0,
         currentLapTime: 0,
         lastLapTime: null,
@@ -672,7 +676,7 @@ export class RaceSimulation {
       const paceWearMult = scStatus !== 'NONE' ? 0.45 : PACE_MODIFIERS[car.paceMode].wearMult;
       const dryWetOverheat = tireSpec.isWet && this.state.weather.trackWetness < 12 ? 1.85 : 1.0;
       const thermalWearMult =
-        car.tireTempC > 108 ? 1 + Math.min(1.35, (car.tireTempC - 108) * 0.085) : 1.0;
+        car.tireTempC > 108 ? 1 + Math.min(1.1, (car.tireTempC - 108) * 0.065) : 1.0;
       const wearDelta =
         tireSpec.baseWearPerLap *
         track.tireWearMultiplier *
@@ -697,7 +701,7 @@ export class RaceSimulation {
             message: `⚠️ ${driver.code}: „Meine ${tireSpec.label}-Reifen bauen stark ab!“`,
           });
         }
-        if (!car.lastOverheatWarned && car.tireTempC >= 113) {
+        if (!car.lastOverheatWarned && car.tireTempC >= 112) {
           car.lastOverheatWarned = true;
           this.pushEvent({
             raceTime: this.state.raceTime,
@@ -742,6 +746,8 @@ export class RaceSimulation {
         car.pitPhase = 'ENTERING';
         car.pitRequested = false;
         car.lateralOffset = -0.8;
+        // Subtle per-stop pit lane transit variation (-0.4s to +0.5s)
+        car.currentPitLaneJitterSeconds = (this.rng() - 0.45) * 0.9;
       }
 
       if (car.lapProgress >= 1.0) {
@@ -761,7 +767,7 @@ export class RaceSimulation {
 
   private stepTireTemperature(car: CarState, dt: number, scStatus: SafetyCarStatus): void {
     const compoundHeatBias =
-      car.compound === 'SOFT' ? 4.5 : car.compound === 'MEDIUM' ? 1.0 : car.compound === 'HARD' ? -2.5 : -4.0;
+      car.compound === 'SOFT' ? 4.0 : car.compound === 'MEDIUM' ? 1.0 : car.compound === 'HARD' ? -2.0 : -3.5;
     const wetCooling = (this.state.weather.trackWetness / 100) * 9.0;
     const dryWetOverheat = TIRE_SPECS[car.compound].isWet && this.state.weather.trackWetness < 12 ? 18 : 0;
 
@@ -775,8 +781,8 @@ export class RaceSimulation {
       targetTemp += 2.5;
     }
 
-    // Smooth thermal inertia (~1 lap to climb from 95 -> 112°C on ATTACK)
-    const rate = targetTemp > car.tireTempC ? 0.14 : 0.1;
+    // Realistic thermal inertia (~1.5-2.5 laps to overheat on ATTACK, ~0.5-1 lap to cool back down)
+    const rate = targetTemp > car.tireTempC ? 0.018 : 0.022;
     car.tireTempC += (targetTemp - car.tireTempC) * Math.min(1, rate * dt);
   }
 
@@ -785,8 +791,9 @@ export class RaceSimulation {
     const driver = getDriverById(car.driverId);
 
     const pitArcLaps = 1 - track.pitEntryProgress + track.pitExitProgress;
-    const transitTime = pitArcLaps * track.baseLapTimeSeconds + track.pitLaneLossSeconds;
-    const pitProgressSpeed = pitArcLaps / transitTime;
+    const transitTime =
+      pitArcLaps * track.baseLapTimeSeconds + track.pitLaneLossSeconds + car.currentPitLaneJitterSeconds;
+    const pitProgressSpeed = pitArcLaps / Math.max(4, transitTime);
 
     if (car.pitPhase === 'ENTERING') {
       car.speedKmh = 80;
@@ -799,13 +806,53 @@ export class RaceSimulation {
         const teammateInBox = this.state.cars.some(
           (other) => other.teamId === car.teamId && other.driverId !== car.driverId && other.pitPhase === 'IN_BOX'
         );
-        const randomVar = (this.rng() - 0.35) * 0.45;
-        car.pitBoxTimer = Math.max(1.9, team.pitStopBaseSeconds + randomVar + (teammateInBox ? 2.6 : 0));
+
+        // Realistic pit stop distribution: normal variance + occasional minor/major crew mistakes
+        const normalVar = (this.rng() - 0.35) * 1.1; // roughly -0.38s .. +0.72s
+        const mistakeRoll = this.rng();
+        let mistakePenalty = 0;
+        let mistakeReason = '';
+        if (mistakeRoll < 0.035) {
+          // Rare major pit mistake (~3.5%)
+          mistakePenalty = 2.8 + this.rng() * 2.0; // +2.8s .. +4.8s
+          mistakeReason = this.rng() < 0.5 ? 'Radmutter klemmt!' : 'Wagenheber-Problem!';
+        } else if (mistakeRoll < 0.13) {
+          // Occasional minor fumble (~9.5%)
+          mistakePenalty = 1.2 + this.rng() * 1.2; // +1.2s .. +2.4s
+          mistakeReason = this.rng() < 0.5 ? 'Schlagschrauber hakt' : 'Verzögerung beim Reifenwechsel';
+        }
+
+        const doubleStackWait = teammateInBox ? 2.6 : 0;
+        const stopDuration = Math.max(1.85, team.pitStopBaseSeconds + normalVar + mistakePenalty + doubleStackWait);
+        car.pitBoxTimer = stopDuration;
+        car.currentPitDurationSeconds = stopDuration;
+        car.currentPitMistake = mistakePenalty > 0;
+
+        if (mistakePenalty > 0 && (car.teamId === this.state.playerTeamId || car.position <= 6)) {
+          this.pushEvent({
+            raceTime: this.state.raceTime,
+            lap: car.lap,
+            type: 'PIT_IN',
+            driverId: car.driverId,
+            teamId: car.teamId,
+            message: `⚠️ Boxenstopp-Patzer bei ${driver.code}! ${mistakeReason} (${stopDuration.toFixed(1)}s Standzeit!)`,
+          });
+        }
       }
     } else if (car.pitPhase === 'IN_BOX') {
       car.speedKmh = 0;
       car.pitBoxTimer -= dt;
       if (car.pitBoxTimer <= 0) {
+        // Close out completed tire stint
+        const currentStint = car.stints[car.stints.length - 1];
+        if (currentStint) {
+          currentStint.endLap = car.lap;
+          currentStint.laps = Math.max(1, currentStint.endLap - currentStint.startLap + 1);
+          currentStint.pitLap = car.lap;
+          currentStint.pitStopDurationSeconds = Number(car.currentPitDurationSeconds.toFixed(1));
+          currentStint.pitMistake = car.currentPitMistake;
+        }
+
         car.compound = car.nextPitCompound;
         if (!car.compoundsUsed.includes(car.compound)) {
           car.compoundsUsed.push(car.compound);
@@ -813,6 +860,16 @@ export class RaceSimulation {
         if (TIRE_SPECS[car.compound].isWet) {
           this.state.hadWetConditions = true;
         }
+
+        // Open new stint starting on the next lap (car crosses S/F while exiting pitlane)
+        const nextStintStart = Math.min(this.state.totalLaps, car.lap + 1);
+        car.stints.push({
+          compound: car.compound,
+          startLap: nextStintStart,
+          endLap: nextStintStart,
+          laps: 0,
+        });
+
         car.tireLife = 100;
         car.tireTempC = 88; // Warm out of tire blankets
         car.tireAgeLaps = 0;
@@ -822,13 +879,14 @@ export class RaceSimulation {
         car.pitStopsCompleted += 1;
         car.pitPhase = 'EXITING';
         if (car.teamId === this.state.playerTeamId || car.position <= 6) {
+          const stopTag = `${car.currentPitDurationSeconds.toFixed(1)}s${car.currentPitMistake ? ' ⚠️' : ''}`;
           this.pushEvent({
             raceTime: this.state.raceTime,
             lap: car.lap,
             type: 'PIT_OUT',
             driverId: car.driverId,
             teamId: car.teamId,
-            message: `🔧 ${driver.code} verlässt die Box auf ${TIRE_SPECS[car.compound].label}!`,
+            message: `🔧 ${driver.code} verlässt die Box (${stopTag}) auf ${TIRE_SPECS[car.compound].label}!`,
           });
         }
       }
@@ -847,6 +905,7 @@ export class RaceSimulation {
       if (prevProg < track.pitExitProgress && car.lapProgress >= track.pitExitProgress && car.lapProgress < 0.5) {
         car.pitPhase = 'NONE';
         car.lateralOffset = 0;
+        car.currentPitLaneJitterSeconds = 0;
       }
     }
   }
@@ -877,11 +936,22 @@ export class RaceSimulation {
       }
     }
 
+    // Update active tire stint lap count (skip on pit-exit in-lap where new stint starts on car.lap + 1)
+    const activeStint = car.stints[car.stints.length - 1];
+    if (activeStint && activeStint.pitLap === undefined && activeStint.startLap <= car.lap) {
+      activeStint.endLap = car.lap;
+      activeStint.laps = Math.max(1, activeStint.endLap - activeStint.startLap + 1);
+    }
+
     car.currentLapTime = 0;
     car.tireAgeLaps += 1;
 
     if (car.lap >= this.state.totalLaps) {
       car.finished = true;
+      if (activeStint && activeStint.pitLap === undefined) {
+        activeStint.endLap = this.state.totalLaps;
+        activeStint.laps = Math.max(1, activeStint.endLap - activeStint.startLap + 1);
+      }
       let finalTime = this.state.raceTime;
       // Enforce F1 2-dry-compound rule in dry races
       if (!hasSatisfiedCompoundRule(car, this.state) && !car.compoundRulePenaltyApplied) {
@@ -1176,23 +1246,42 @@ export function predictPitRejoin(
   // Cheap pit window under VSC / Safety Car!
   const scMult = state.safetyCar.status === 'SC' ? 0.56 : state.safetyCar.status === 'VSC' ? 0.66 : 1.0;
   const isCheapPitWindow = state.safetyCar.status !== 'NONE';
-  const totalPitLossSeconds = Number(
-    ((track.pitLaneLossSeconds + team.pitStopBaseSeconds) * scMult + doubleStackExtraLoss).toFixed(1)
-  );
+  const expectedBaseLoss = (track.pitLaneLossSeconds + team.pitStopBaseSeconds) * scMult + doubleStackExtraLoss;
+  const totalPitLossSeconds = Number(expectedBaseLoss.toFixed(1));
+  // Realistic stop window: fast clean stop (-0.7s) to slower stop / minor fumble (+1.9s)
+  // (Rare major pit mistakes of +3..5s can still fall outside this window!)
+  const minPitLossSeconds = Number(Math.max(4, expectedBaseLoss - 0.7).toFixed(1));
+  const maxPitLossSeconds = Number((expectedBaseLoss + 1.9).toFixed(1));
+
   const pitLossLaps = totalPitLossSeconds / track.baseLapTimeSeconds;
+  const minPitLossLaps = minPitLossSeconds / track.baseLapTimeSeconds;
+  const maxPitLossLaps = maxPitLossSeconds / track.baseLapTimeSeconds;
 
   const projectedDistance = car.totalDistance - pitLossLaps;
+  const bestDistance = car.totalDistance - minPitLossLaps;
+  const worstDistance = car.totalDistance - maxPitLossLaps;
+
   const rejoinTrackProgress = ((car.lapProgress - pitLossLaps) % 1 + 1) % 1;
+  const rejoinTrackProgressMax = ((car.lapProgress - minPitLossLaps) % 1 + 1) % 1;
+  const rejoinTrackProgressMin = ((car.lapProgress - maxPitLossLaps) % 1 + 1) % 1;
 
   const others = state.cars
     .filter((c) => c.driverId !== driverId)
     .sort((a, b) => b.totalDistance - a.totalDistance);
 
   let projectedPosition = 1;
+  let bestProjectedPosition = 1;
+  let worstProjectedPosition = 1;
   let carAhead: CarState | null = null;
   let carBehind: CarState | null = null;
 
   for (const other of others) {
+    if (other.totalDistance > bestDistance) {
+      bestProjectedPosition += 1;
+    }
+    if (other.totalDistance > worstDistance) {
+      worstProjectedPosition += 1;
+    }
     if (other.totalDistance > projectedDistance) {
       projectedPosition += 1;
       carAhead = other;
@@ -1268,11 +1357,17 @@ export function predictPitRejoin(
     driverId,
     nextCompound,
     totalPitLossSeconds,
+    minPitLossSeconds,
+    maxPitLossSeconds,
     isCheapPitWindow,
     projectedPosition,
+    bestProjectedPosition,
+    worstProjectedPosition,
     currentPosition: car.position,
     positionsLost: Math.max(0, projectedPosition - car.position),
     rejoinTrackProgress,
+    rejoinTrackProgressMin,
+    rejoinTrackProgressMax,
     carAheadId: carAhead?.driverId ?? null,
     gapToAheadAtRejoin,
     carBehindId: carBehind?.driverId ?? null,

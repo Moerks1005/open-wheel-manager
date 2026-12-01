@@ -114,6 +114,19 @@ export type AiStrategyArchetype =
   | 'ONE_STOP_SAVER'
   | 'UNDERCUT_HUNTER';
 
+export interface TireStint {
+  compound: TireCompound;
+  startLap: number;
+  endLap: number;
+  laps: number;
+  /** Lap on which the driver pitted at the end of this stint (undefined for final stint) */
+  pitLap?: number;
+  /** Actual stationary pit stop duration in seconds (for the stop ending this stint) */
+  pitStopDurationSeconds?: number;
+  /** True if a pit crew mistake slowed down this stop */
+  pitMistake?: boolean;
+}
+
 export interface CarState {
   driverId: string;
   teamId: string;
@@ -131,6 +144,8 @@ export interface CarState {
   tireAgeLaps: number;
   /** Distinct compounds used so far (for 2-dry-compound F1 rule) */
   compoundsUsed: TireCompound[];
+  /** Full stint & pit stop history for post-race overview */
+  stints: TireStint[];
   compoundRulePenaltyApplied: boolean;
   aiArchetype: AiStrategyArchetype;
   ersBattery: number;
@@ -141,6 +156,12 @@ export interface CarState {
   nextPitCompound: TireCompound;
   pitPhase: PitPhase;
   pitBoxTimer: number;
+  /** Actual stationary pit stop duration rolled for the current stop */
+  currentPitDurationSeconds: number;
+  /** True if the current pit stop suffered a crew mistake */
+  currentPitMistake: boolean;
+  /** Per-stop pit lane transit jitter in seconds */
+  currentPitLaneJitterSeconds: number;
   pitStopsCompleted: number;
   currentLapTime: number;
   lastLapTime: number | null;
@@ -201,11 +222,23 @@ export interface PitRejoinPrediction {
   driverId: string;
   nextCompound: TireCompound;
   totalPitLossSeconds: number;
+  /** Optimistic fast-stop pit loss in seconds */
+  minPitLossSeconds: number;
+  /** Pessimistic slow-stop pit loss in seconds (normal upper bound before rare major mistakes) */
+  maxPitLossSeconds: number;
   isCheapPitWindow: boolean;
   projectedPosition: number;
+  /** Best-case rejoin position (fast clean stop) */
+  bestProjectedPosition: number;
+  /** Worst-case rejoin position within the normal pit window */
+  worstProjectedPosition: number;
   currentPosition: number;
   positionsLost: number;
   rejoinTrackProgress: number;
+  /** Furthest-back track progress of the rejoin window (slow stop) */
+  rejoinTrackProgressMin: number;
+  /** Furthest-ahead track progress of the rejoin window (fast stop) */
+  rejoinTrackProgressMax: number;
   carAheadId: string | null;
   gapToAheadAtRejoin: number | null;
   carBehindId: string | null;

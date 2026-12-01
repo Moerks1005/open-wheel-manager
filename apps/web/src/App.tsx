@@ -183,7 +183,7 @@ export const App: React.FC = () => {
           ...next,
           weather: { ...next.weather },
           safetyCar: { ...next.safetyCar },
-          cars: next.cars.map((c) => ({ ...c })),
+          cars: next.cars.map((c) => ({ ...c, stints: c.stints.map((s) => ({ ...s })) })),
           events: [...next.events],
         });
         if (next.status === 'FINISHED') {

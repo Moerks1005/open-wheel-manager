@@ -303,7 +303,7 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
                         <div
                           className="bar-fill"
                           style={{
-                            width: `${car.tireLife}%`,
+                            width: `${Math.max(0, Math.min(100, car.tireLife))}%`,
                             background: isCliff || isHot ? '#DC2626' : car.tireLife < 45 ? '#F59E0B' : '#22C55E',
                           }}
                         />
@@ -312,15 +312,26 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
 
                     <div className="bar-block">
                       <div className="bar-label-row">
-                        <span>ERS-Batterie</span>
-                        <span className="mono">{Math.round(car.ersBattery)}%</span>
+                        <span>
+                          ERS-Batterie{car.ersMode === 'OVERTAKE' ? ' 🚀' : car.ersMode === 'HARVEST' ? ' ⚡' : ''}
+                        </span>
+                        <span className="mono" style={{ color: car.ersBattery <= 15 ? 'var(--red)' : 'inherit' }}>
+                          {Math.round(car.ersBattery)}%
+                        </span>
                       </div>
                       <div className="bar-track">
                         <div
                           className="bar-fill"
                           style={{
-                            width: `${car.ersBattery}%`,
-                            background: '#38BDF8',
+                            width: `${Math.max(0, Math.min(100, car.ersBattery))}%`,
+                            background:
+                              car.ersBattery <= 15
+                                ? '#DC2626'
+                                : car.ersMode === 'OVERTAKE'
+                                  ? '#F59E0B'
+                                  : car.ersMode === 'HARVEST'
+                                    ? '#22C55E'
+                                    : '#38BDF8',
                           }}
                         />
                       </div>
@@ -367,9 +378,16 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
                     >
                       {car.pitPhase !== 'NONE'
                         ? '🔧 Fahrzeug in der Boxengasse...'
-                        : car.pitRequested
-                          ? `✅ Box geplant (${TIRE_SPECS[car.nextPitCompound].shortLabel}) → P${livePred?.projectedPosition ?? '?'}`
-                          : `🔧 Box & Undercut ${livePred ? `(→ P${livePred.projectedPosition}${livePred.undercutLevel === 'STRONG' ? ' 🔥' : ''})` : ''}`}
+                        : (() => {
+                            const posRange = livePred
+                              ? livePred.bestProjectedPosition === livePred.worstProjectedPosition
+                                ? `P${livePred.projectedPosition}`
+                                : `P${livePred.bestProjectedPosition}–P${livePred.worstProjectedPosition}`
+                              : 'P?';
+                            return car.pitRequested
+                              ? `✅ Box geplant (${TIRE_SPECS[car.nextPitCompound].shortLabel}) → ${posRange}`
+                              : `🔧 Box & Undercut ${livePred ? `(→ ${posRange}${livePred.undercutLevel === 'STRONG' ? ' 🔥' : ''})` : ''}`;
+                          })()}
                     </button>
 
                     {livePred && (
@@ -456,7 +474,10 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
                           }}
                         >
                           <span>
-                            ↳ 🎯 {getDriverById(activePrediction.driverId).code} Rejoin ca. P{activePrediction.projectedPosition}
+                            ↳ 🎯 {getDriverById(activePrediction.driverId).code} Rejoin{' '}
+                            {activePrediction.bestProjectedPosition === activePrediction.worstProjectedPosition
+                              ? `ca. P${activePrediction.projectedPosition}`
+                              : `P${activePrediction.bestProjectedPosition}–P${activePrediction.worstProjectedPosition}`}
                           </span>
                           <span>{activePrediction.trafficLabel}</span>
                         </div>

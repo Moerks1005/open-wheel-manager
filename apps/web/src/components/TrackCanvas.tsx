@@ -217,11 +217,37 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
       ctx.fillText('SC', scPt.x, scPt.y + 0.5);
     }
 
-    // 7. Projected Rejoin Ghost Marker
+    // 7. Projected Rejoin Window (Arc) & Ghost Marker
     if (activePrediction) {
       const ghostPt = sampleTrackPoint(track, activePrediction.rejoinTrackProgress);
       const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 180);
       const ghostColor = activePrediction.inTraffic ? '#F97316' : '#22C55E';
+
+      // Draw highlighted Rejoin Window band along the track spline (slow stop .. fast stop)
+      const windowSpan =
+        ((activePrediction.rejoinTrackProgressMax - activePrediction.rejoinTrackProgressMin) % 1 + 1) % 1;
+      if (windowSpan > 0.002 && windowSpan < 0.35) {
+        const arcSteps = Math.max(8, Math.ceil(windowSpan * 220));
+        ctx.save();
+        ctx.beginPath();
+        for (let i = 0; i <= arcSteps; i++) {
+          const prog = (activePrediction.rejoinTrackProgressMin + (windowSpan * i) / arcSteps) % 1;
+          const p = sampleTrackPoint(track, prog);
+          if (i === 0) ctx.moveTo(p.x, p.y);
+          else ctx.lineTo(p.x, p.y);
+        }
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = activePrediction.inTraffic ? 'rgba(249, 115, 22, 0.34)' : 'rgba(34, 197, 94, 0.34)';
+        ctx.lineWidth = 30;
+        ctx.stroke();
+
+        ctx.setLineDash([6, 5]);
+        ctx.strokeStyle = ghostColor;
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.restore();
+      }
 
       ctx.save();
       ctx.beginPath();
@@ -242,7 +268,10 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
       ctx.lineWidth = 2.5;
       ctx.stroke();
 
-      const label = `REJOIN P${activePrediction.projectedPosition}`;
+      const label =
+        activePrediction.bestProjectedPosition === activePrediction.worstProjectedPosition
+          ? `REJOIN P${activePrediction.projectedPosition}`
+          : `REJOIN P${activePrediction.bestProjectedPosition}–P${activePrediction.worstProjectedPosition}`;
       ctx.font = '900 12px Rubik, sans-serif';
       const tw = ctx.measureText(label).width + 16;
       const bx = Math.max(12, Math.min(WIDTH - tw - 12, ghostPt.x - tw / 2));
@@ -406,10 +435,15 @@ export const TrackCanvas: React.FC<TrackCanvasProps> = ({ raceState, activePredi
         >
           <span>
             🎯 Rejoin {getDriverById(activePrediction.driverId).code}:{' '}
-            <strong>P{activePrediction.projectedPosition}</strong> ({activePrediction.trafficLabel})
+            <strong>
+              {activePrediction.bestProjectedPosition === activePrediction.worstProjectedPosition
+                ? `P${activePrediction.projectedPosition}`
+                : `P${activePrediction.bestProjectedPosition}–P${activePrediction.worstProjectedPosition}`}
+            </strong>{' '}
+            ({activePrediction.trafficLabel})
           </span>
           <span className="mono">
-            {activePrediction.isCheapPitWindow ? '🟡 ' : ''}-{activePrediction.totalPitLossSeconds}s
+            {activePrediction.isCheapPitWindow ? '🟡 ' : ''}-{activePrediction.minPitLossSeconds}–{activePrediction.maxPitLossSeconds}s
           </span>
         </div>
       )}

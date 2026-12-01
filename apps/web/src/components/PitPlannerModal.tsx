@@ -154,20 +154,37 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
               <div className="forecast-metric-lbl">Aktuell</div>
             </div>
             <div className="forecast-metric" style={{ background: prediction.inTraffic ? '#FFEDD5' : '#DCFCE7' }}>
-              <div className="forecast-metric-val mono">P{prediction.projectedPosition}</div>
+              <div className="forecast-metric-val mono">
+                {prediction.bestProjectedPosition === prediction.worstProjectedPosition
+                  ? `P${prediction.projectedPosition}`
+                  : `P${prediction.bestProjectedPosition}–${prediction.worstProjectedPosition}`}
+              </div>
               <div className="forecast-metric-lbl">
-                Rejoin ({prediction.positionsLost === 0 ? '±0' : `-${prediction.positionsLost}`})
+                Rejoin-Rahmen (Ø P{prediction.projectedPosition})
               </div>
             </div>
             <div
               className="forecast-metric"
               style={{ background: prediction.isCheapPitWindow ? '#FEF08A' : 'var(--paper)' }}
             >
-              <div className="forecast-metric-val mono">-{prediction.totalPitLossSeconds}s</div>
+              <div className="forecast-metric-val mono" style={{ fontSize: '0.84rem' }}>
+                -{prediction.minPitLossSeconds}–{prediction.maxPitLossSeconds}s
+              </div>
               <div className="forecast-metric-lbl">
-                {prediction.isCheapPitWindow ? 'SC-Rabatt!' : 'Zeitverlust'}
+                {prediction.isCheapPitWindow ? 'SC-Rabatt!' : `Ø -${prediction.totalPitLossSeconds}s`}
               </div>
             </div>
+          </div>
+
+          <div
+            style={{
+              fontSize: '0.67rem',
+              fontWeight: 700,
+              color: 'var(--text-muted)',
+              lineHeight: 1.3,
+            }}
+          >
+            ⏱️ Rahmen inkl. normaler Stopp-Streuung – bei einem seltenen Boxenpatzer (+2–5s) kann der Rejoin dahinter liegen.
           </div>
 
           <div
