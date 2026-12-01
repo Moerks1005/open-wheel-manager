@@ -7,6 +7,7 @@ import {
 } from './data.js';
 import { sampleTrackPoint } from './track.js';
 import type {
+  AiStrategyArchetype,
   CarState,
   ErsMode,
   PaceMode,
@@ -14,6 +15,7 @@ import type {
   RaceConfig,
   RaceEvent,
   RaceState,
+  SafetyCarStatus,
   TireCompound,
   TirePerformanceInfo,
   WeatherCondition,
@@ -30,11 +32,11 @@ function createRng(seed: number): () => number {
   };
 }
 
-const PACE_MODIFIERS: Record<PaceMode, { lapDelta: number; wearMult: number }> = {
-  CONSERVE: { lapDelta: 0.75, wearMult: 0.72 },
-  NORMAL: { lapDelta: 0.0, wearMult: 1.0 },
-  PUSH: { lapDelta: -0.55, wearMult: 1.32 },
-  ATTACK: { lapDelta: -0.95, wearMult: 1.72 },
+const PACE_MODIFIERS: Record<PaceMode, { lapDelta: number; wearMult: number; targetTempC: number }> = {
+  CONSERVE: { lapDelta: 0.72, wearMult: 0.72, targetTempC: 83 },
+  NORMAL: { lapDelta: 0.0, wearMult: 1.0, targetTempC: 95 },
+  PUSH: { lapDelta: -0.52, wearMult: 1.32, targetTempC: 111 },
+  ATTACK: { lapDelta: -0.88, wearMult: 1.72, targetTempC: 124 },
 };
 
 const ERS_MODIFIERS: Record<ErsMode, { lapDelta: number; batteryPerSec: number }> = {
@@ -62,22 +64,42 @@ function computeTireWearPenalty(compound: TireCompound, tireLife: number): numbe
 }
 
 /**
+ * Extra seconds/lap lost when tires overheat (>108°C blistering) or are too cold (<78°C).
+ */
+export function computeTireTempPenalty(tireTempC: number): number {
+  if (tireTempC > 108) {
+    const excess = tireTempC - 108;
+    return excess * 0.11 + (excess * excess) * 0.008;
+  }
+  if (tireTempC < 78) {
+    return (78 - tireTempC) * 0.045;
+  }
+  return 0;
+}
+
+/**
+ * F1 Dry-Race Rule: Drivers must use at least 2 different dry compounds unless wet conditions occurred.
+ */
+export function hasSatisfiedCompoundRule(car: CarState, state: RaceState): boolean {
+  if (state.hadWetConditions) return true;
+  const distinctDry = new Set(car.compoundsUsed.filter((c) => !TIRE_SPECS[c].isWet));
+  return distinctDry.size >= 2;
+}
+
+/**
  * Extra seconds/lap lost when running the wrong tire for current track wetness (0..100).
  */
 export function computeWeatherTirePenalty(compound: TireCompound, trackWetness: number): number {
   if (!TIRE_SPECS[compound].isWet) {
-    // Slicks on wet track
     if (trackWetness <= 18) return 0;
     const excess = (trackWetness - 18) / 82;
     return excess * excess * 11.5 + excess * 2.5;
   }
   if (compound === 'INTER') {
-    // Intermediates optimal between 20% and 70% wetness
     if (trackWetness < 16) return ((16 - trackWetness) / 16) * 3.8;
     if (trackWetness > 72) return ((trackWetness - 72) / 28) * 3.6;
     return 0;
   }
-  // Full WET optimal above 62% wetness
   if (trackWetness < 58) {
     return ((58 - trackWetness) / 58) * 6.5;
   }
@@ -97,9 +119,9 @@ function computeEffectiveLapTime(
   const carDelta = (85 - team.carPerformance) * 0.09;
   const driverDelta = (85 - driver.pace) * 0.045;
   const wearPenalty = computeTireWearPenalty(car.compound, car.tireLife);
+  const overheatPenalty = computeTireTempPenalty(car.tireTempC);
   const weatherMismatch = computeWeatherTirePenalty(car.compound, trackWetness);
 
-  // Base rain slowdown even on optimal wet tires
   const trackWetSlowdown = (trackWetness / 100) * 4.2;
 
   const lapsRemaining = Math.max(0, totalLaps - car.lap);
@@ -116,6 +138,7 @@ function computeEffectiveLapTime(
       car.setupBonusSeconds +
       tireSpec.paceDeltaSeconds +
       wearPenalty +
+      overheatPenalty +
       weatherMismatch +
       trackWetSlowdown +
       fuelPenalty +
@@ -128,9 +151,11 @@ export function getTirePerformanceInfo(car: CarState, state: RaceState): TirePer
   const track = getTrackById(state.trackId);
   const tireSpec = TIRE_SPECS[car.compound];
   const wearLossSeconds = computeTireWearPenalty(car.compound, car.tireLife);
+  const overheatLossSeconds = computeTireTempPenalty(car.tireTempC);
   const weatherMismatchSeconds = computeWeatherTirePenalty(car.compound, state.weather.trackWetness);
   const compoundDeltaVsSoft = tireSpec.paceDeltaSeconds - TIRE_SPECS.SOFT.paceDeltaSeconds;
-  const totalLossVsFreshSoft = wearLossSeconds + weatherMismatchSeconds + compoundDeltaVsSoft;
+  const totalLossVsFreshSoft =
+    wearLossSeconds + overheatLossSeconds + weatherMismatchSeconds + compoundDeltaVsSoft;
   const estimatedLapTime = computeEffectiveLapTime(
     car,
     track.baseLapTimeSeconds,
@@ -140,10 +165,12 @@ export function getTirePerformanceInfo(car: CarState, state: RaceState): TirePer
 
   return {
     wearLossSeconds,
+    overheatLossSeconds,
     weatherMismatchSeconds,
     compoundDeltaVsSoft,
     totalLossVsFreshSoft,
     isInCliff: car.tireLife < tireSpec.cliffThreshold,
+    isOverheating: car.tireTempC > 108,
     isWrongTireForWeather: weatherMismatchSeconds >= 2.2,
     estimatedLapTime,
   };
@@ -206,6 +233,14 @@ export class RaceSimulation {
       const gridOffset = idx * 0.0042;
       const startProgress = ((1 - 0.01 - gridOffset) % 1 + 1) % 1;
 
+      const archetypes: AiStrategyArchetype[] = [
+        'AGGRESSIVE_TWO_STOP',
+        'UNDERCUT_HUNTER',
+        'BALANCED',
+        'ONE_STOP_SAVER',
+      ];
+      const aiArchetype = archetypes[Math.floor(this.rng() * archetypes.length)];
+
       return {
         driverId: driver.id,
         teamId: team.id,
@@ -218,7 +253,11 @@ export class RaceSimulation {
         speedKmh: 0,
         compound: startCompound,
         tireLife: 100,
+        tireTempC: 91,
         tireAgeLaps: 0,
+        compoundsUsed: [startCompound],
+        compoundRulePenaltyApplied: false,
+        aiArchetype,
         ersBattery: 92,
         paceMode: 'NORMAL',
         ersMode: 'BALANCED',
@@ -237,6 +276,7 @@ export class RaceSimulation {
         finishTime: null,
         lastCliffWarned: false,
         lastWrongTireWarned: false,
+        lastOverheatWarned: false,
       };
     });
 
@@ -249,6 +289,7 @@ export class RaceSimulation {
       currentLeaderLap: 1,
       playerTeamId: config.playerTeamId,
       trackId: track.id,
+      hadWetConditions: initialWeather !== 'DRY',
       weather: {
         current: initialWeather,
         trackWetness: initialWetness,
@@ -409,6 +450,9 @@ export class RaceSimulation {
     const next = this.weatherSchedule[this.nextWeatherIdx];
     if (next && this.state.currentLeaderLap >= next.triggerLap) {
       this.state.weather.current = next.condition;
+      if (next.condition !== 'DRY') {
+        this.state.hadWetConditions = true;
+      }
       this.nextWeatherIdx += 1;
       const info = WEATHER_LABELS[next.condition];
       this.pushEvent({
@@ -529,7 +573,7 @@ export class RaceSimulation {
       const tireSpec = TIRE_SPECS[car.compound];
 
       if (car.teamId !== this.state.playerTeamId) {
-        this.runAiStrategy(car);
+        this.runAiStrategy(car, sorted, rank, track.baseLapTimeSeconds);
       }
 
       const ersRate = ERS_MODIFIERS[car.ersMode].batteryPerSec;
@@ -544,6 +588,9 @@ export class RaceSimulation {
         this.stepPitCar(car, dt, track);
         continue;
       }
+
+      // Update tire surface temperature (Softs heat up faster; SC/wetness cool tires)
+      this.stepTireTemperature(car, dt, scStatus);
 
       let lapTime = computeEffectiveLapTime(
         car,
@@ -619,11 +666,13 @@ export class RaceSimulation {
         (135 + trackPt.speedFactor * 195 + (car.ersMode === 'OVERTAKE' ? 14 : 0)) * scSpeedFactor
       );
 
-      // Tire wear (reduced under SC/VSC, higher if wet tire on dry track)
+      // Tire wear (with thermal blistering penalty if overheating > 108°C!)
       const teamWearFactor = 1.12 - (team.tireWearRating / 100) * 0.24;
       const driverWearFactor = 1.12 - (driver.tireManagement / 100) * 0.24;
       const paceWearMult = scStatus !== 'NONE' ? 0.45 : PACE_MODIFIERS[car.paceMode].wearMult;
       const dryWetOverheat = tireSpec.isWet && this.state.weather.trackWetness < 12 ? 1.85 : 1.0;
+      const thermalWearMult =
+        car.tireTempC > 108 ? 1 + Math.min(1.35, (car.tireTempC - 108) * 0.085) : 1.0;
       const wearDelta =
         tireSpec.baseWearPerLap *
         track.tireWearMultiplier *
@@ -631,10 +680,11 @@ export class RaceSimulation {
         teamWearFactor *
         driverWearFactor *
         paceWearMult *
-        dryWetOverheat;
+        dryWetOverheat *
+        thermalWearMult;
       car.tireLife = Math.max(0, car.tireLife - wearDelta);
 
-      // Player radio warnings: Tire cliff & wrong tire for weather
+      // Player radio warnings: Tire cliff, overheating & wrong tire for weather
       if (car.teamId === this.state.playerTeamId) {
         if (!car.lastCliffWarned && car.tireLife <= tireSpec.cliffThreshold) {
           car.lastCliffWarned = true;
@@ -646,6 +696,19 @@ export class RaceSimulation {
             teamId: car.teamId,
             message: `⚠️ ${driver.code}: „Meine ${tireSpec.label}-Reifen bauen stark ab!“`,
           });
+        }
+        if (!car.lastOverheatWarned && car.tireTempC >= 113) {
+          car.lastOverheatWarned = true;
+          this.pushEvent({
+            raceTime: this.state.raceTime,
+            lap: car.lap,
+            type: 'TIRE_CLIFF',
+            driverId: car.driverId,
+            teamId: car.teamId,
+            message: `🔥 ${driver.code}: „Reifen überhitzen (${Math.round(car.tireTempC)} °C)! Kurz Tempo rausnehmen!“`,
+          });
+        } else if (car.tireTempC < 105) {
+          car.lastOverheatWarned = false;
         }
         const weatherPen = computeWeatherTirePenalty(car.compound, this.state.weather.trackWetness);
         if (!car.lastWrongTireWarned && weatherPen >= 2.8) {
@@ -696,6 +759,27 @@ export class RaceSimulation {
     }
   }
 
+  private stepTireTemperature(car: CarState, dt: number, scStatus: SafetyCarStatus): void {
+    const compoundHeatBias =
+      car.compound === 'SOFT' ? 4.5 : car.compound === 'MEDIUM' ? 1.0 : car.compound === 'HARD' ? -2.5 : -4.0;
+    const wetCooling = (this.state.weather.trackWetness / 100) * 9.0;
+    const dryWetOverheat = TIRE_SPECS[car.compound].isWet && this.state.weather.trackWetness < 12 ? 18 : 0;
+
+    let targetTemp =
+      scStatus !== 'NONE'
+        ? 75
+        : PACE_MODIFIERS[car.paceMode].targetTempC + compoundHeatBias - wetCooling + dryWetOverheat;
+
+    // Slight heat boost when running in Overtake ERS
+    if (car.ersMode === 'OVERTAKE' && scStatus === 'NONE') {
+      targetTemp += 2.5;
+    }
+
+    // Smooth thermal inertia (~1 lap to climb from 95 -> 112°C on ATTACK)
+    const rate = targetTemp > car.tireTempC ? 0.14 : 0.1;
+    car.tireTempC += (targetTemp - car.tireTempC) * Math.min(1, rate * dt);
+  }
+
   private stepPitCar(car: CarState, dt: number, track: ReturnType<typeof getTrackById>): void {
     const team = getTeamById(car.teamId);
     const driver = getDriverById(car.driverId);
@@ -723,10 +807,18 @@ export class RaceSimulation {
       car.pitBoxTimer -= dt;
       if (car.pitBoxTimer <= 0) {
         car.compound = car.nextPitCompound;
+        if (!car.compoundsUsed.includes(car.compound)) {
+          car.compoundsUsed.push(car.compound);
+        }
+        if (TIRE_SPECS[car.compound].isWet) {
+          this.state.hadWetConditions = true;
+        }
         car.tireLife = 100;
+        car.tireTempC = 88; // Warm out of tire blankets
         car.tireAgeLaps = 0;
         car.lastCliffWarned = false;
         car.lastWrongTireWarned = false;
+        car.lastOverheatWarned = false;
         car.pitStopsCompleted += 1;
         car.pitPhase = 'EXITING';
         if (car.teamId === this.state.playerTeamId || car.position <= 6) {
@@ -790,8 +882,22 @@ export class RaceSimulation {
 
     if (car.lap >= this.state.totalLaps) {
       car.finished = true;
-      car.finishTime = this.state.raceTime;
-      if (car.position === 1) {
+      let finalTime = this.state.raceTime;
+      // Enforce F1 2-dry-compound rule in dry races
+      if (!hasSatisfiedCompoundRule(car, this.state) && !car.compoundRulePenaltyApplied) {
+        car.compoundRulePenaltyApplied = true;
+        finalTime += 20.0;
+        this.pushEvent({
+          raceTime: this.state.raceTime,
+          lap: car.lap,
+          type: 'FINISH',
+          driverId: car.driverId,
+          teamId: car.teamId,
+          message: `⚖️ +20s Zeitstrafe für ${driver.code}: Nur 1 Trockenreifen-Mischung genutzt!`,
+        });
+      }
+      car.finishTime = finalTime;
+      if (car.position === 1 && !car.compoundRulePenaltyApplied) {
         this.pushEvent({
           raceTime: this.state.raceTime,
           lap: car.lap,
@@ -810,45 +916,133 @@ export class RaceSimulation {
     }
   }
 
-  private runAiStrategy(car: CarState): void {
+  private runAiStrategy(car: CarState, sorted: CarState[], rank: number, baseLapTime: number): void {
     const lapsLeft = this.state.totalLaps - car.lap;
     const tireSpec = TIRE_SPECS[car.compound];
     const wetness = this.state.weather.trackWetness;
+    const forecast = this.state.weather.forecast;
+    const driver = getDriverById(car.driverId);
+
+    const rainImminent =
+      wetness < 18 &&
+      forecast !== null &&
+      forecast.condition !== 'DRY' &&
+      forecast.inLaps <= 2 &&
+      forecast.confidence >= 65;
 
     const pickOptimalCompound = (): TireCompound => {
       if (wetness >= 66) return 'WET';
       if (wetness >= 22) return 'INTER';
-      if (lapsLeft <= 8) return 'SOFT';
-      if (lapsLeft <= 15) return 'MEDIUM';
-      return 'HARD';
+
+      // Respect 2-dry-compound rule if not yet satisfied
+      const needsDifferentDry = !hasSatisfiedCompoundRule(car, this.state);
+      let choice: TireCompound;
+      if (lapsLeft <= 8) choice = 'SOFT';
+      else if (lapsLeft <= 15) choice = 'MEDIUM';
+      else choice = 'HARD';
+
+      if (needsDifferentDry && car.compoundsUsed.includes(choice)) {
+        const candidates: TireCompound[] =
+          lapsLeft <= 10 ? ['SOFT', 'MEDIUM', 'HARD'] : ['MEDIUM', 'HARD', 'SOFT'];
+        const alt = candidates.find((c) => !car.compoundsUsed.includes(c));
+        if (alt) choice = alt;
+      }
+      return choice;
     };
+
+    // Check car directly behind for undercut cover-stop & active defending
+    const carBehind = rank < sorted.length - 1 ? sorted[rank + 1] : null;
+    const gapToBehindSec = carBehind ? (car.totalDistance - carBehind.totalDistance) * baseLapTime : 99;
+    const rivalJustPittedBehind =
+      carBehind !== null &&
+      gapToBehindSec < 3.4 &&
+      (carBehind.pitRequested || carBehind.pitPhase !== 'NONE') &&
+      car.tireLife < 72 &&
+      lapsLeft >= 3;
 
     if (!car.pitRequested && car.pitPhase === 'NONE' && lapsLeft >= 2) {
       const weatherPenalty = computeWeatherTirePenalty(car.compound, wetness);
-      const cheapScPit = this.state.safetyCar.status !== 'NONE' && car.tireLife < 58 && lapsLeft >= 4;
-      const wearThreshold = tireSpec.cliffThreshold + 6;
+      const cheapScPit = this.state.safetyCar.status !== 'NONE' && car.tireLife < 62 && lapsLeft >= 3;
+      const mustSatisfyRule =
+        !hasSatisfiedCompoundRule(car, this.state) && lapsLeft <= 4 && wetness < 20;
 
-      if (weatherPenalty >= 2.6 || car.tireLife <= wearThreshold || cheapScPit) {
+      // Archetype-specific pit threshold
+      const archBonus =
+        car.aiArchetype === 'AGGRESSIVE_TWO_STOP'
+          ? 12
+          : car.aiArchetype === 'UNDERCUT_HUNTER'
+            ? 9
+            : car.aiArchetype === 'ONE_STOP_SAVER'
+              ? 2
+              : 6;
+      const wearThreshold = tireSpec.cliffThreshold + archBonus;
+
+      // Don't pit for slicks if rain is arriving in 1-2 laps (unless tires are completely dead)
+      const holdForRain = rainImminent && car.tireLife > 14 && weatherPenalty < 2.0;
+
+      if (
+        weatherPenalty >= 2.5 ||
+        mustSatisfyRule ||
+        (!holdForRain && (car.tireLife <= wearThreshold || cheapScPit || rivalJustPittedBehind))
+      ) {
         car.pitRequested = true;
         car.nextPitCompound = pickOptimalCompound();
+        if (rivalJustPittedBehind && carBehind && carBehind.teamId === this.state.playerTeamId) {
+          this.pushEvent({
+            raceTime: this.state.raceTime,
+            lap: car.lap,
+            type: 'PIT_IN',
+            driverId: car.driverId,
+            teamId: car.teamId,
+            message: `🧠 KI-Konter! ${driver.code} reagiert auf deinen Undercut und kommt rein!`,
+          });
+        }
       }
     }
 
+    // Temperature-aware active pacing & ERS management
     if (this.state.safetyCar.status !== 'NONE') {
       car.paceMode = 'CONSERVE';
       car.ersMode = 'HARVEST';
-    } else if (car.pitRequested) {
+      return;
+    }
+
+    // Protect against overheating!
+    if (car.tireTempC >= 107.5) {
+      car.paceMode = car.tireTempC >= 111 ? 'CONSERVE' : 'NORMAL';
+      car.ersMode = car.ersBattery < 40 ? 'HARVEST' : 'BALANCED';
+      return;
+    }
+
+    const isOutLap = car.pitStopsCompleted > 0 && car.tireAgeLaps === 0;
+    const isFinalSprint = lapsLeft <= 3 && car.tireLife > tireSpec.cliffThreshold;
+    const isAttacking = car.intervalToAhead > 0 && car.intervalToAhead < 1.35;
+    const isDefending = gapToBehindSec > 0 && gapToBehindSec < 1.35 && carBehind?.pitPhase === 'NONE';
+    const tempHasHeadroom = car.tireTempC < 103.5;
+
+    if (car.pitRequested || isOutLap) {
+      // Push hard on In-Lap & Out-Lap for undercut/overcut!
+      car.paceMode = tempHasHeadroom ? 'ATTACK' : 'PUSH';
+      car.ersMode = car.ersBattery > 15 ? 'OVERTAKE' : 'BALANCED';
+    } else if (isFinalSprint && tempHasHeadroom) {
       car.paceMode = 'PUSH';
-      car.ersMode = car.ersBattery > 20 ? 'OVERTAKE' : 'BALANCED';
-    } else if (car.tireLife < tireSpec.cliffThreshold + 10) {
+      car.ersMode = car.ersBattery > 15 ? 'OVERTAKE' : 'BALANCED';
+    } else if ((isAttacking || isDefending) && tempHasHeadroom && car.tireLife > tireSpec.cliffThreshold) {
+      car.paceMode = 'PUSH';
+      car.ersMode = car.ersBattery > 25 ? 'OVERTAKE' : 'BALANCED';
+    } else if (
+      (car.aiArchetype === 'AGGRESSIVE_TWO_STOP' || car.aiArchetype === 'UNDERCUT_HUNTER') &&
+      car.tireTempC < 101 &&
+      car.tireLife > tireSpec.cliffThreshold + 15
+    ) {
+      car.paceMode = 'PUSH';
+      car.ersMode = car.ersBattery < 35 ? 'HARVEST' : 'BALANCED';
+    } else if (car.tireLife < tireSpec.cliffThreshold + 8 && car.aiArchetype === 'ONE_STOP_SAVER') {
       car.paceMode = 'CONSERVE';
       car.ersMode = 'HARVEST';
-    } else if (car.intervalToAhead > 0 && car.intervalToAhead < 1.1 && car.ersBattery > 35) {
-      car.paceMode = 'PUSH';
-      car.ersMode = 'OVERTAKE';
     } else {
       car.paceMode = 'NORMAL';
-      car.ersMode = car.ersBattery < 35 ? 'HARVEST' : 'BALANCED';
+      car.ersMode = car.ersBattery < 40 ? 'HARVEST' : 'BALANCED';
     }
   }
 

@@ -56,7 +56,7 @@ export const TeamSelectScreen: React.FC<TeamSelectScreenProps> = ({
           className="comic-badge"
           style={{ background: '#FFFFFF', color: '#14161F' }}
         >
-          v0.2.0
+          v0.2.1
         </span>
       </header>
       <div className="team-header-stripe" />

@@ -4,6 +4,7 @@ import {
   getDriverById,
   getTeamById,
   getTirePerformanceInfo,
+  hasSatisfiedCompoundRule,
   predictPitRejoin,
   TIRE_SPECS,
   type ErsMode,
@@ -192,8 +193,14 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
               const tireSpec = TIRE_SPECS[car.compound];
               const tireInfo = getTirePerformanceInfo(car, raceState);
               const isCliff = tireInfo.isInCliff;
-              const combinedTireLoss = tireInfo.wearLossSeconds + tireInfo.weatherMismatchSeconds;
-              const lossColors = getLossColors(combinedTireLoss, isCliff || tireInfo.isWrongTireForWeather);
+              const isHot = tireInfo.isOverheating;
+              const combinedTireLoss =
+                tireInfo.wearLossSeconds + tireInfo.overheatLossSeconds + tireInfo.weatherMismatchSeconds;
+              const lossColors = getLossColors(
+                combinedTireLoss,
+                isCliff || isHot || tireInfo.isWrongTireForWeather
+              );
+              const ruleSatisfied = hasSatisfiedCompoundRule(car, raceState);
               const livePred =
                 car.pitPhase === 'NONE' && !car.finished
                   ? predictPitRejoin(
@@ -223,13 +230,33 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
                     </div>
 
                     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
-                      <span
-                        className="tire-dot"
-                        style={{ background: tireSpec.color, color: tireSpec.textColor }}
-                        title={tireSpec.label}
-                      >
-                        {tireSpec.shortLabel}
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        {!raceState.hadWetConditions && (
+                          <span
+                            className="comic-badge"
+                            style={{
+                              background: ruleSatisfied ? '#DCFCE7' : '#FEF3C7',
+                              color: '#14161F',
+                              fontSize: '0.6rem',
+                              padding: '1px 5px',
+                            }}
+                            title={
+                              ruleSatisfied
+                                ? '2-Reifen-Regel erfüllt'
+                                : 'Trockenrennen: 2. Trockenmischung noch nötig (+20s Strafe sonst)'
+                            }
+                          >
+                            {ruleSatisfied ? '✓ 2M' : '⚠️ 2.M'}
+                          </span>
+                        )}
+                        <span
+                          className="tire-dot"
+                          style={{ background: tireSpec.color, color: tireSpec.textColor }}
+                          title={tireSpec.label}
+                        >
+                          {tireSpec.shortLabel}
+                        </span>
+                      </div>
                       <span className="mono" style={{ fontSize: '0.67rem', fontWeight: 800, color: 'var(--text-muted)' }}>
                         {car.pitPhase !== 'NONE' ? 'IN BOX' : `${car.speedKmh} km/h`}
                       </span>
@@ -253,18 +280,21 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
                     <span
                       className="loss-pill mono"
                       style={{ background: lossColors.bg, color: lossColors.fg }}
-                      title="Aktueller Zeitverlust pro Runde durch Reifenverschleiß & Wetter"
+                      title="Aktueller Zeitverlust pro Runde durch Verschleiß, Temperatur & Wetter"
                     >
-                      {tireInfo.isWrongTireForWeather ? '🌧️ ' : '🛞 '}
-                      {isCliff && !tireInfo.isWrongTireForWeather ? '⚠️ ' : ''}+{combinedTireLoss.toFixed(1)}s/Rd.
+                      {tireInfo.isWrongTireForWeather ? '🌧️ ' : isHot ? '🔥 ' : '🛞 '}
+                      {isCliff && !isHot && !tireInfo.isWrongTireForWeather ? '⚠️ ' : ''}+{combinedTireLoss.toFixed(1)}s/Rd.
                     </span>
                   </div>
 
-                  {/* Tire Wear & ERS Bars */}
+                  {/* Tire Wear, Temp & ERS Bars */}
                   <div className="telemetry-bars">
                     <div className="bar-block">
                       <div className="bar-label-row">
-                        <span>Reifen ({tireSpec.label})</span>
+                        <span style={{ color: isHot ? 'var(--red)' : 'inherit' }}>
+                          {tireSpec.label} · <span className="mono">{Math.round(car.tireTempC)}°C</span>
+                          {isHot ? ' 🔥' : ''}
+                        </span>
                         <span className="mono" style={{ color: isCliff ? 'var(--red)' : 'inherit' }}>
                           {Math.round(car.tireLife)}% {isCliff ? '⚠️' : ''}
                         </span>
@@ -274,7 +304,7 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
                           className="bar-fill"
                           style={{
                             width: `${car.tireLife}%`,
-                            background: isCliff ? '#DC2626' : car.tireLife < 45 ? '#F59E0B' : '#22C55E',
+                            background: isCliff || isHot ? '#DC2626' : car.tireLife < 45 ? '#F59E0B' : '#22C55E',
                           }}
                         />
                       </div>
@@ -503,14 +533,19 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
                   const team = getTeamById(car.teamId);
                   const tireSpec = TIRE_SPECS[car.compound];
                   const tireInfo = getTirePerformanceInfo(car, raceState);
-                  const lossColors = getLossColors(tireInfo.wearLossSeconds, tireInfo.isInCliff);
+                  const combinedLoss =
+                    tireInfo.wearLossSeconds + tireInfo.overheatLossSeconds + tireInfo.weatherMismatchSeconds;
+                  const lossColors = getLossColors(
+                    combinedLoss,
+                    tireInfo.isInCliff || tireInfo.isOverheating || tireInfo.isWrongTireForWeather
+                  );
                   const isPlayer = car.teamId === raceState.playerTeamId;
-                  const barPct = Math.min(100, (tireInfo.wearLossSeconds / 4.0) * 100);
+                  const barPct = Math.min(100, (combinedLoss / 4.5) * 100);
 
                   return (
                     <div key={car.driverId} className={`tire-analysis-row ${isPlayer ? 'is-player' : ''}`}>
                       <div className="tire-analysis-top">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                           <span className="mono" style={{ fontWeight: 900, minWidth: 20 }}>
                             P{car.position}
                           </span>
@@ -536,13 +571,13 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
                           >
                             {tireSpec.shortLabel}
                           </span>
-                          <span className="mono" style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
-                            {Math.round(car.tireLife)}% · {car.tireAgeLaps} Rd.
+                          <span className="mono" style={{ fontSize: '0.66rem', color: tireInfo.isOverheating ? 'var(--red)' : 'var(--text-muted)' }}>
+                            {Math.round(car.tireLife)}% · {Math.round(car.tireTempC)}°C{tireInfo.isOverheating ? '🔥' : ''}
                           </span>
                         </div>
 
                         <span className="mono" style={{ fontSize: '0.71rem', fontWeight: 800 }}>
-                          Pace ~{formatLapTime(tireInfo.estimatedLapTime)}
+                          ~{formatLapTime(tireInfo.estimatedLapTime)}
                         </span>
                       </div>
 
@@ -552,11 +587,12 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
                             className="loss-bar-fill"
                             style={{
                               width: `${barPct}%`,
-                              background: tireInfo.isInCliff || tireInfo.wearLossSeconds >= 1.8
-                                ? '#DC2626'
-                                : tireInfo.wearLossSeconds >= 0.8
-                                  ? '#F59E0B'
-                                  : '#22C55E',
+                              background:
+                                tireInfo.isInCliff || tireInfo.isOverheating || combinedLoss >= 1.8
+                                  ? '#DC2626'
+                                  : combinedLoss >= 0.8
+                                    ? '#F59E0B'
+                                    : '#22C55E',
                             }}
                           />
                         </div>
@@ -564,7 +600,7 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
                           className="loss-pill mono"
                           style={{ background: lossColors.bg, color: lossColors.fg, padding: '1px 6px', fontSize: '0.68rem' }}
                         >
-                          {tireInfo.isInCliff ? '⚠️ ' : ''}+{tireInfo.wearLossSeconds.toFixed(1)}s/Rd.
+                          {tireInfo.isOverheating ? '🔥 ' : tireInfo.isInCliff ? '⚠️ ' : ''}+{combinedLoss.toFixed(1)}s/Rd.
                         </span>
                         <span className="mono" style={{ fontSize: '0.64rem', color: 'var(--text-muted)' }}>
                           vs. Soft +{tireInfo.totalLossVsFreshSoft.toFixed(1)}s
@@ -608,9 +644,11 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
           car={modalCar}
           tireLossSeconds={
             getTirePerformanceInfo(modalCar, raceState).wearLossSeconds +
+            getTirePerformanceInfo(modalCar, raceState).overheatLossSeconds +
             getTirePerformanceInfo(modalCar, raceState).weatherMismatchSeconds
           }
           trackWetness={raceState.weather.trackWetness}
+          needsSecondDryCompound={!hasSatisfiedCompoundRule(modalCar, raceState)}
           selectedCompound={modalCompound}
           onSelectCompound={(comp) =>
             setPreviewCompounds((prev) => ({ ...prev, [modalCar.driverId]: comp }))

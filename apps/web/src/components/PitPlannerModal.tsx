@@ -13,6 +13,7 @@ interface PitPlannerModalProps {
   car: CarState;
   tireLossSeconds: number;
   trackWetness: number;
+  needsSecondDryCompound: boolean;
   selectedCompound: TireCompound;
   onSelectCompound: (compound: TireCompound) => void;
   prediction: PitRejoinPrediction;
@@ -27,6 +28,7 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
   car,
   tireLossSeconds,
   trackWetness,
+  needsSecondDryCompound,
   selectedCompound,
   onSelectCompound,
   prediction,
@@ -43,6 +45,11 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
       : trackWetness >= 20
         ? 'Empfohlen: 🟢 Inter (feuchte Strecke)'
         : 'Empfohlen: Slicks (trocken)';
+
+  const sameDryWarning =
+    needsSecondDryCompound &&
+    !TIRE_SPECS[selectedCompound].isWet &&
+    car.compoundsUsed.includes(selectedCompound);
 
   const undercutBg =
     prediction.undercutLevel === 'STRONG'
@@ -62,9 +69,9 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
                 Boxenstopp-Planer · {driver.code}
               </div>
               <div style={{ fontSize: '0.73rem', fontWeight: 700, color: 'var(--text-muted)' }}>
-                P{car.position} · {TIRE_SPECS[car.compound].label} {Math.round(car.tireLife)}% ·{' '}
+                P{car.position} · {TIRE_SPECS[car.compound].label} {Math.round(car.tireLife)}% ({Math.round(car.tireTempC)}°C) ·{' '}
                 <strong style={{ color: tireLossSeconds >= 1.5 ? '#DC2626' : '#14161F' }}>
-                  +{tireLossSeconds.toFixed(1)}s/Rd. Verlust
+                  +{tireLossSeconds.toFixed(1)}s/Rd.
                 </strong>
               </div>
             </div>
@@ -109,6 +116,21 @@ export const PitPlannerModal: React.FC<PitPlannerModalProps> = ({
               );
             })}
           </div>
+          {sameDryWarning && (
+            <div
+              style={{
+                marginTop: 6,
+                padding: '5px 8px',
+                background: '#FEF3C7',
+                border: '2px solid #14161F',
+                borderRadius: 7,
+                fontSize: '0.7rem',
+                fontWeight: 800,
+              }}
+            >
+              ⚖️ Hinweis: {TIRE_SPECS[selectedCompound].label} wurde schon genutzt – für die 2-Mischungen-Regel im Trockenen brauchst du noch eine andere Mischung!
+            </div>
+          )}
         </div>
 
         {/* Live Rejoin & Undercut Forecast */}

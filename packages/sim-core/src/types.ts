@@ -108,6 +108,12 @@ export interface TrackDefinition {
 
 export type PitPhase = 'NONE' | 'ENTERING' | 'IN_BOX' | 'EXITING';
 
+export type AiStrategyArchetype =
+  | 'AGGRESSIVE_TWO_STOP'
+  | 'BALANCED'
+  | 'ONE_STOP_SAVER'
+  | 'UNDERCUT_HUNTER';
+
 export interface CarState {
   driverId: string;
   teamId: string;
@@ -120,7 +126,13 @@ export interface CarState {
   speedKmh: number;
   compound: TireCompound;
   tireLife: number;
+  /** Tire surface temperature in °C (optimal ~85..105°C, overheating > 108°C) */
+  tireTempC: number;
   tireAgeLaps: number;
+  /** Distinct compounds used so far (for 2-dry-compound F1 rule) */
+  compoundsUsed: TireCompound[];
+  compoundRulePenaltyApplied: boolean;
+  aiArchetype: AiStrategyArchetype;
   ersBattery: number;
   paceMode: PaceMode;
   ersMode: ErsMode;
@@ -139,6 +151,7 @@ export interface CarState {
   finishTime: number | null;
   lastCliffWarned: boolean;
   lastWrongTireWarned: boolean;
+  lastOverheatWarned: boolean;
 }
 
 export interface RaceEvent {
@@ -226,6 +239,8 @@ export interface RaceState {
   currentLeaderLap: number;
   playerTeamId: string;
   trackId: string;
+  /** True if rain/wet tires occurred during the race (waives 2-dry-compound rule) */
+  hadWetConditions: boolean;
   weather: WeatherState;
   safetyCar: SafetyCarInfo;
   cars: CarState[];
@@ -247,11 +262,14 @@ export interface SampledTrackPoint {
 
 export interface TirePerformanceInfo {
   wearLossSeconds: number;
+  /** Extra seconds/lap lost from tire overheating (>108°C) or cold tires (<78°C) */
+  overheatLossSeconds: number;
   /** Extra seconds lost per lap due to wrong tire for current track wetness */
   weatherMismatchSeconds: number;
   compoundDeltaVsSoft: number;
   totalLossVsFreshSoft: number;
   isInCliff: boolean;
+  isOverheating: boolean;
   isWrongTireForWeather: boolean;
   estimatedLapTime: number;
 }
