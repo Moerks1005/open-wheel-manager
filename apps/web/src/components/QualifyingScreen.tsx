@@ -14,27 +14,33 @@ import { ComicPortrait } from './ComicPortrait';
 
 interface QualifyingScreenProps {
   teamId: string;
+  playerDriverIds?: string[];
   qualiState: QualifyingState;
   playerCompounds: Record<string, TireCompound>;
   onChangeCompound: (driverId: string, compound: TireCompound) => void;
   onRunNextRound: () => void;
   onProceedToRace: () => void;
+  onQuickSimRace: () => void;
 }
 
 const QUALI_COMPOUNDS: TireCompound[] = ['SOFT', 'MEDIUM', 'HARD', 'INTER', 'WET'];
 
 export const QualifyingScreen: React.FC<QualifyingScreenProps> = ({
   teamId,
+  playerDriverIds,
   qualiState,
   playerCompounds,
   onChangeCompound,
   onRunNextRound,
   onProceedToRace,
+  onQuickSimRace,
 }) => {
   const team = getTeamById(teamId);
   const track = getTrackById(qualiState.trackId);
   const weatherInfo = WEATHER_LABELS[qualiState.weather];
-  const playerDrivers = DRIVERS.filter((d) => d.teamId === teamId);
+  const playerDrivers = playerDriverIds
+    ? playerDriverIds.map((id) => getDriverById(id))
+    : DRIVERS.filter((d) => d.teamId === teamId);
   const bestOverall = qualiState.entries[0]?.bestTime ?? null;
 
   const roundBtnLabel =
@@ -142,13 +148,23 @@ export const QualifyingScreen: React.FC<QualifyingScreenProps> = ({
         )}
 
         {qualiState.round === 'DONE' && (
-          <button
-            type="button"
-            className="comic-btn comic-btn-primary comic-btn-lg"
-            onClick={onProceedToRace}
-          >
-            🏁 Startaufstellung fix! Jetzt ins Rennen!
-          </button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <button
+              type="button"
+              className="comic-btn comic-btn-primary comic-btn-lg"
+              onClick={onProceedToRace}
+            >
+              🏁 Live ins Rennen starten!
+            </button>
+            <button
+              type="button"
+              className="comic-btn comic-btn-secondary"
+              style={{ width: '100%', padding: '9px 12px', fontSize: '0.8rem' }}
+              onClick={onQuickSimRace}
+            >
+              ⚡ Rennen jetzt schnell berechnen (Auto-Sim)
+            </button>
+          </div>
         )}
 
         {/* Qualifying Classification Table */}

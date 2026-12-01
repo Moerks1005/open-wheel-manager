@@ -62,16 +62,24 @@ export function evaluateDriverSetup(
   };
 }
 
-export function createQualifyingState(trackId: string, seed = Date.now()): QualifyingState {
+export function createQualifyingState(
+  trackId: string,
+  seed = Date.now(),
+  driverTeamOverrides?: Record<string, string>
+): QualifyingState {
   const track = getTrackById(trackId);
   const rng = createRng(seed);
   const r = rng();
   const weather: WeatherCondition =
     r < track.rainChance * 0.28 ? 'RAIN' : r < track.rainChance * 0.52 ? 'LIGHT_RAIN' : 'DRY';
 
-  const entries: QualifyingEntry[] = DRIVERS.map((d, idx) => ({
-    driverId: d.id,
-    teamId: d.teamId,
+  const roster = driverTeamOverrides
+    ? Object.entries(driverTeamOverrides).map(([driverId, teamId]) => ({ driverId, teamId }))
+    : DRIVERS.map((d) => ({ driverId: d.id, teamId: d.teamId }));
+
+  const entries: QualifyingEntry[] = roster.map((item, idx) => ({
+    driverId: item.driverId,
+    teamId: item.teamId,
     bestTime: null,
     compound: weather === 'DRY' ? 'SOFT' : 'INTER',
     eliminatedIn: null,
@@ -94,7 +102,8 @@ export function runQualifyingRound(
   playerTeamId: string,
   playerCompounds: Record<string, TireCompound>,
   setupBonuses: Record<string, number>,
-  seed = Date.now()
+  seed = Date.now(),
+  teamOverrides?: Record<string, { carPerformance: number }>
 ): QualifyingState {
   if (state.round === 'DONE') return state;
 
@@ -108,6 +117,7 @@ export function runQualifyingRound(
 
     const driver = getDriverById(entry.driverId);
     const team = getTeamById(entry.teamId);
+    const teamPerf = teamOverrides?.[entry.teamId]?.carPerformance ?? team.carPerformance;
     const isPlayer = entry.teamId === playerTeamId;
     const compound: TireCompound = isPlayer
       ? (playerCompounds[entry.driverId] ?? (state.weather === 'DRY' ? 'SOFT' : 'INTER'))
@@ -115,7 +125,7 @@ export function runQualifyingRound(
         ? 'SOFT'
         : 'INTER';
 
-    const carDelta = (85 - team.carPerformance) * 0.088;
+    const carDelta = (85 - teamPerf) * 0.088;
     const driverDelta = (85 - driver.pace) * 0.048;
     const setupBonus = isPlayer ? (setupBonuses[entry.driverId] ?? 0) : -0.25 + (rng() - 0.5) * 0.3;
 

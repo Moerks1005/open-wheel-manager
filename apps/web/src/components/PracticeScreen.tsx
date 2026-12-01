@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   DRIVERS,
   evaluateDriverSetup,
+  getDriverById,
   getTeamById,
   getTrackById,
   type CarSetup,
@@ -12,6 +13,7 @@ import { ComicPortrait } from './ComicPortrait';
 interface PracticeScreenProps {
   teamId: string;
   trackId: string;
+  playerDriverIds?: string[];
   setups: Record<string, CarSetup>;
   feedbacks: Record<string, SetupFeedback | null>;
   stintsLeft: Record<string, number>;
@@ -25,6 +27,7 @@ interface PracticeScreenProps {
 export const PracticeScreen: React.FC<PracticeScreenProps> = ({
   teamId,
   trackId,
+  playerDriverIds,
   setups,
   feedbacks,
   stintsLeft,
@@ -36,7 +39,9 @@ export const PracticeScreen: React.FC<PracticeScreenProps> = ({
 }) => {
   const team = getTeamById(teamId);
   const track = getTrackById(trackId);
-  const teamDrivers = DRIVERS.filter((d) => d.teamId === teamId);
+  const teamDrivers = playerDriverIds
+    ? playerDriverIds.map((id) => getDriverById(id))
+    : DRIVERS.filter((d) => d.teamId === teamId);
   const [activeDriverId, setActiveDriverId] = useState<string>(teamDrivers[0].id);
 
   const activeDriver = teamDrivers.find((d) => d.id === activeDriverId) ?? teamDrivers[0];

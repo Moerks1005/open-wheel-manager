@@ -262,6 +262,15 @@ export interface RaceConfig {
   setupBonuses?: Record<string, number>;
   /** Optional starting weather */
   initialWeather?: WeatherCondition;
+  /** Optional career team stat overrides */
+  teamOverrides?: Record<
+    string,
+    { carPerformance: number; tireWearRating: number; pitStopBaseSeconds: number }
+  >;
+  /** Optional active driver -> teamId mapping (when transfers happened in Career) */
+  driverTeamOverrides?: Record<string, string>;
+  /** If true, AI manages the player's team (used for instant quick-sim) */
+  aiControlPlayerTeam?: boolean;
   seed?: number;
 }
 
@@ -324,3 +333,103 @@ export interface QualifyingState {
   round: QualifyingRound;
   entries: QualifyingEntry[];
 }
+
+/* ======================== v0.3 CAREER MODE TYPES ======================== */
+
+export type DevArea = 'ENGINE' | 'AERO' | 'CHASSIS' | 'TIRES' | 'PITCREW';
+export type DevRisk = 'SAFE' | 'BALANCED' | 'RISKY';
+
+export interface DevProject {
+  id: string;
+  area: DevArea;
+  title: string;
+  risk: DevRisk;
+  costM: number;
+  racesTotal: number;
+  racesRemaining: number;
+  expectedGain: number;
+}
+
+export type SponsorObjectiveType = 'PODIUM' | 'TOP6' | 'POINTS' | 'BOTH_POINTS';
+
+export interface SponsorContract {
+  id: string;
+  sponsor: Sponsor;
+  slot: 'TITLE' | 'SECONDARY';
+  basePayPerRaceM: number;
+  bonusPayM: number;
+  objectiveType: SponsorObjectiveType;
+  objectiveLabel: string;
+  racesRemaining: number;
+}
+
+export interface CareerTeamState {
+  teamId: string;
+  engine: number;
+  aero: number;
+  chassis: number;
+  tireWearRating: number;
+  pitStopBaseSeconds: number;
+  budgetM: number;
+  points: number;
+}
+
+export interface CareerDriverState {
+  driverId: string;
+  /** null = Free Agent on transfer market */
+  teamId: string | null;
+  salaryPerRaceM: number;
+  contractSeasonsLeft: number;
+  buyoutM: number;
+  morale: number;
+  points: number;
+}
+
+export interface InboxChoice {
+  id: string;
+  label: string;
+  hint: string;
+}
+
+export interface InboxMessage {
+  id: string;
+  round: number;
+  icon: string;
+  title: string;
+  body: string;
+  resolved: boolean;
+  chosenLabel?: string;
+  choices?: InboxChoice[];
+  /** Internal tag for applying event effects */
+  eventTag?: string;
+}
+
+export interface RaceHistoryEntry {
+  round: number;
+  trackId: string;
+  winnerDriverId: string;
+  winnerTeamId: string;
+  playerResults: Array<{ driverId: string; position: number; points: number }>;
+  netFinanceM: number;
+}
+
+export interface CareerState {
+  version: number;
+  season: number;
+  /** 1..12 */
+  currentRound: number;
+  calendarTrackIds: string[];
+  playerTeamId: string;
+  raceLaps: number;
+  boardTargetPos: number;
+  boardConfidence: number;
+  teams: CareerTeamState[];
+  drivers: CareerDriverState[];
+  activeProjects: DevProject[];
+  sponsors: SponsorContract[];
+  sponsorOffers: SponsorContract[];
+  inbox: InboxMessage[];
+  history: RaceHistoryEntry[];
+  seasonFinished: boolean;
+}
+

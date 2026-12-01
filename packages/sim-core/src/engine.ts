@@ -182,6 +182,11 @@ export class RaceSimulation {
   private eventCounter = 0;
   private displayOrder: string[] = [];
   private overtakeHoldTimers = new Map<string, number>();
+  private teamOverrides: Record<
+    string,
+    { carPerformance: number; tireWearRating: number; pitStopBaseSeconds: number }
+  >;
+  private aiControlPlayerTeam: boolean;
 
   // Weather & Safety Car schedule
   private weatherSchedule: Array<{ triggerLap: number; condition: WeatherCondition; confidence: number }> = [];
@@ -191,35 +196,46 @@ export class RaceSimulation {
 
   constructor(config: RaceConfig) {
     this.rng = createRng(config.seed ?? 202601);
+    this.teamOverrides = config.teamOverrides ?? {};
+    this.aiControlPlayerTeam = Boolean(config.aiControlPlayerTeam);
     const track = getTrackById(config.trackId);
 
     const initialWeather: WeatherCondition = config.initialWeather ?? 'DRY';
     const initialWetness =
       initialWeather === 'HEAVY_RAIN' ? 84 : initialWeather === 'RAIN' ? 58 : initialWeather === 'LIGHT_RAIN' ? 28 : 0;
 
-    // Build weather timeline for the race
     this.buildWeatherSchedule(config.totalLaps, track.rainChance, initialWeather);
 
-    // Determine starting grid (from Qualifying if provided, else realistic pace ranking)
-    let orderedDrivers = [...DRIVERS];
-    if (config.gridOrder && config.gridOrder.length === DRIVERS.length) {
-      orderedDrivers = config.gridOrder.map((id) => getDriverById(id));
+    // Resolve active 20 drivers (supporting career transfers via driverTeamOverrides)
+    const activeRoster = config.driverTeamOverrides
+      ? Object.entries(config.driverTeamOverrides).map(([driverId, teamId]) => ({
+          driver: getDriverById(driverId),
+          teamId,
+        }))
+      : DRIVERS.map((d) => ({ driver: d, teamId: d.teamId }));
+
+    const rosterMap = new Map(activeRoster.map((r) => [r.driver.id, r]));
+
+    let orderedEntries = [...activeRoster];
+    if (config.gridOrder && config.gridOrder.length === activeRoster.length) {
+      orderedEntries = config.gridOrder
+        .map((id) => rosterMap.get(id))
+        .filter((x): x is { driver: ReturnType<typeof getDriverById>; teamId: string } => Boolean(x));
     } else {
-      orderedDrivers = DRIVERS.map((driver) => {
-        const team = getTeamById(driver.teamId);
-        const score = team.carPerformance * 0.68 + driver.pace * 0.32 + (this.rng() - 0.5) * 4.2;
-        return { driver, score };
-      })
-        .sort((a, b) => b.score - a.score)
-        .map((x) => x.driver);
+      orderedEntries = activeRoster
+        .map((entry) => {
+          const perf = this.getTeamStats(entry.teamId).carPerformance;
+          const score = perf * 0.68 + entry.driver.pace * 0.32 + (this.rng() - 0.5) * 4.2;
+          return { ...entry, score };
+        })
+        .sort((a, b) => b.score - a.score);
     }
 
-    const cars: CarState[] = orderedDrivers.map((driver, idx) => {
-      const team = getTeamById(driver.teamId);
-      const isPlayer = team.id === config.playerTeamId;
+    const cars: CarState[] = orderedEntries.map(({ driver, teamId }, idx) => {
+      const isPlayer = teamId === config.playerTeamId;
       let startCompound: TireCompound;
 
-      if (isPlayer && config.startingCompounds[driver.id]) {
+      if (isPlayer && !this.aiControlPlayerTeam && config.startingCompounds[driver.id]) {
         startCompound = config.startingCompounds[driver.id];
       } else if (initialWetness >= 60) {
         startCompound = 'WET';
@@ -243,7 +259,7 @@ export class RaceSimulation {
 
       return {
         driverId: driver.id,
-        teamId: team.id,
+        teamId,
         position: idx + 1,
         gridPosition: idx + 1,
         lap: 1,
@@ -546,6 +562,17 @@ export class RaceSimulation {
     }
   }
 
+  private getTeamStats(teamId: string) {
+    const override = this.teamOverrides[teamId];
+    if (override) return override;
+    const base = getTeamById(teamId);
+    return {
+      carPerformance: base.carPerformance,
+      tireWearRating: base.tireWearRating,
+      pitStopBaseSeconds: base.pitStopBaseSeconds,
+    };
+  }
+
   private stepInternal(dt: number): void {
     const track = getTrackById(this.state.trackId);
     this.state.raceTime += dt;
@@ -560,7 +587,6 @@ export class RaceSimulation {
     const scStatus = this.state.safetyCar.status;
     const leaderDist = sorted[0]?.totalDistance ?? 0;
 
-    // Move physical Safety Car slightly ahead of leader
     if (scStatus === 'SC' && sorted[0]) {
       this.state.safetyCar.scProgress = (sorted[0].lapProgress + 0.025) % 1;
     }
@@ -573,10 +599,11 @@ export class RaceSimulation {
       }
 
       const driver = getDriverById(car.driverId);
-      const team = getTeamById(car.teamId);
+      const teamStats = this.getTeamStats(car.teamId);
+      const team = { ...getTeamById(car.teamId), ...teamStats };
       const tireSpec = TIRE_SPECS[car.compound];
 
-      if (car.teamId !== this.state.playerTeamId) {
+      if (car.teamId !== this.state.playerTeamId || this.aiControlPlayerTeam) {
         this.runAiStrategy(car, sorted, rank, track.baseLapTimeSeconds);
       }
 
@@ -1386,3 +1413,22 @@ export function formatLapTime(seconds: number): string {
   const secs = seconds % 60;
   return `${mins}:${secs < 10 ? '0' : ''}${secs.toFixed(2)}`;
 }
+
+/**
+ * Runs a complete Grand Prix instantaneously using the real simulation engine
+ * (with AI strategy managing all 20 cars).
+ */
+export function simulateFullRaceInstant(config: RaceConfig): RaceState {
+  const sim = new RaceSimulation({
+    ...config,
+    aiControlPlayerTeam: true,
+  });
+  sim.startRace();
+  let guard = 0;
+  while (sim.getState().status !== 'FINISHED' && guard < 25000) {
+    sim.step(0.6);
+    guard += 1;
+  }
+  return sim.getState();
+}
+

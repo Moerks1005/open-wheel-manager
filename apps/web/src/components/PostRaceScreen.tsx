@@ -10,6 +10,8 @@ import { ComicPortrait } from './ComicPortrait';
 
 interface PostRaceScreenProps {
   raceState: RaceState;
+  isCareerMode?: boolean;
+  onReturnToCareerHq?: () => void;
   onRematch: () => void;
   onChangeTeam: () => void;
 }
@@ -20,6 +22,8 @@ const POINTS_TABLE = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1];
 
 export const PostRaceScreen: React.FC<PostRaceScreenProps> = ({
   raceState,
+  isCareerMode,
+  onReturnToCareerHq,
   onRematch,
   onChangeTeam,
 }) => {
@@ -81,14 +85,24 @@ export const PostRaceScreen: React.FC<PostRaceScreenProps> = ({
           </div>
         )}
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-          <button type="button" className="comic-btn comic-btn-primary comic-btn-lg" onClick={onRematch}>
-            🔁 Nochmal
+        {isCareerMode && onReturnToCareerHq ? (
+          <button
+            type="button"
+            className="comic-btn comic-btn-primary comic-btn-lg"
+            onClick={onReturnToCareerHq}
+          >
+            🏢 Weiter ins Team-HQ (Abrechnung & nächster GP) →
           </button>
-          <button type="button" className="comic-btn comic-btn-secondary comic-btn-lg" onClick={onChangeTeam}>
-            🏎️ Team wechseln
-          </button>
-        </div>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <button type="button" className="comic-btn comic-btn-primary comic-btn-lg" onClick={onRematch}>
+              🔁 Nochmal
+            </button>
+            <button type="button" className="comic-btn comic-btn-secondary comic-btn-lg" onClick={onChangeTeam}>
+              🏎️ Menü
+            </button>
+          </div>
+        )}
 
         {/* View Switcher: Classification vs. Tire Stints & Pit Stops */}
         <div className="post-race-tabs">

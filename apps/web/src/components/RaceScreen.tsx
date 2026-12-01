@@ -27,6 +27,7 @@ interface RaceScreenProps {
   onSetErs: (driverId: string, mode: ErsMode) => void;
   onRequestPit: (driverId: string, compound: TireCompound) => void;
   onCancelPit: (driverId: string) => void;
+  onFastForwardFinish?: () => void;
   onExitRace: () => void;
 }
 
@@ -62,6 +63,7 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
   onSetErs,
   onRequestPit,
   onCancelPit,
+  onFastForwardFinish,
   onExitRace,
 }) => {
   const [activeTab, setActiveTab] = useState<RaceTab>('STRATEGY');
@@ -116,7 +118,7 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
             type="button"
             className="speed-btn"
             onClick={onExitRace}
-            title="Zurück zur Teamauswahl"
+            title="Zurück"
           >
             ←
           </button>
@@ -150,6 +152,16 @@ export const RaceScreen: React.FC<RaceScreenProps> = ({
               {s}x
             </button>
           ))}
+          {onFastForwardFinish && (
+            <button
+              type="button"
+              className="speed-btn"
+              onClick={onFastForwardFinish}
+              title="Rest des Rennens sofort berechnen"
+            >
+              ⏭️
+            </button>
+          )}
         </div>
       </header>
       <div className="team-header-stripe" />
